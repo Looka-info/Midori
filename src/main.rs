@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod db;
 mod llm;
+mod security;
 mod server;
 mod skydive;
 mod tools;
@@ -20,6 +21,19 @@ use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
 fn main() {
+    // MCP server mode: stdio JSON-RPC for security tools, no tray, no
+    // web server. Usage: midori.exe --mcp
+    if std::env::args().any(|arg| arg == "--mcp") {
+        let cfg = Config::load();
+        let db = Database::open(&cfg.data_dir.join("midori.db")).expect("open SQLite database");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(security::run_mcp_server(db));
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("midori=info".parse().unwrap()))
         .init();

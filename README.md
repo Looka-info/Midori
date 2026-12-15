@@ -56,7 +56,7 @@ account and no API key; only web searches leave your PC, when you ask for one.
 | 📋 **Clipboard** | Read your clipboard, or copy text to it with your approval | "Copy my portfolio link" |
 | 🖥️ **PC** | CPU, GPU, RAM and disk stats, screenshots, files, processes, open apps | "Check my GPU stats" |
 | ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
-| 🛡️ **Security mode** | Decepticon style operator console: authorized recon, ports, headers, exposed files, findings ranked by severity, verdict by your own model | Open SECURITY tab, name your target |
+| 🛡️ **Security mode** | Fuller Decepticon console: 16 agents, plan, DNS and email policy, subdomains, ports, TLS, crawl, API surface, exposure, headers, score, graph, history, retest diff, red/blue modes, sandbox tools, MCP server, report download | Open SECURITY tab, name your target |
 | 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
 | 🪂 **Skydive clone** | Live session with overlay banner, teach annotations, mid-task steering, mouse takeover, Esc twice to stop, speed modes, safety pause, session replay | Tap **SPEED** or **SESSIONS** |
 | 🔓 **Trusted full access** | Owner toggle that pre-approves risky PC actions: no approval taps, longer computer tasks, every action still logged | Tap **FULL ACCESS OFF** |
@@ -191,8 +191,8 @@ Inno Setup installer, zip, and checksums, published to GitHub Releases.
 
 ```powershell
 # bump version in Cargo.toml first, then:
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 Watch the **Release** workflow in the Actions tab. When it finishes, the
@@ -307,25 +307,91 @@ shows. Everything stays local: photos are never uploaded anywhere.
 
 The main UI is an operator console inspired by
 [Decepticon](https://github.com/BitterSecurity/Decepticon): grid backdrop,
-monospace labels, CHAT and SECURITY mode tabs. Flip to **SECURITY** and the
-console turns red with an operation panel: target host, objective, phase
-chips (recon, web checks, findings, verdict), and an authorization lock.
+monospace labels, CHAT and SECURITY mode tabs. Flip to **SECURITY** for a
+16-agent operation console with a red team / blue team toggle, a live agent
+roster, hardening score, operation plan, knowledge graph, history, retest
+diff, sandbox tools, and a markdown report download.
 
 Scope is strict by design: **one host, yours or authorized, confirmed by
-your checkbox** before anything runs. Native checks run on your PC with no
-Docker: DNS resolution, 16 common ports, HTTPS security headers, HTTP to
-HTTPS redirect, fingerprint headers, CORS, and exposed file status
-(`/.env`, `/.git/HEAD`, backups, admin and login paths; status only, bodies
-of sensitive paths are never downloaded). Findings are ranked Critical to
-Info, then your own abliterated model writes the analyst verdict: overall
-risk, top fixes, next authorized check.
+your checkbox** before anything runs. The boundary is non-negotiable:
+recon, exposure, configuration and defensive checks only. No exploitation,
+brute force, credential attacks, C2, shells, privilege escalation, lateral
+movement, payloads, or bypass tooling. Sensitive paths are checked with
+HEAD requests only, so their bodies are never downloaded.
 
-You can also just ask in chat: "scan my site mumer.info". She shows an
-approval card first, same as every risky tool. There is no brute force, no
-credential attacks, and no exploitation in security mode; it is recon and
-exposure auditing for systems you are allowed to test, CTFs, and your own
-projects. Full Decepticon kill chains need their Docker stack and a strong
-cloud model; Midori keeps this mode local, light, and on your models.
+The 16 agents each do real work and report live status:
+
+| Agent | Work |
+| --- | --- |
+| Orchestrator | Scope lock and authorization gate |
+| Planner | Operation plan: scope, rules of engagement, phases, rate limits, stop conditions |
+| Recon | System resolver IPs and attack surface seed |
+| DNS | A, AAAA, CNAME, MX, TXT, NS, CAA via DNS over HTTPS (Cloudflare public resolver), CAA and nameserver checks |
+| Subdomain | About 40 common names under your registrable domain, DNS resolution only, never probed |
+| Port | 32 common ports with service names; banner read only where the server speaks first |
+| TLS | Certificate subject, issuer, expiry, SAN, protocol and cipher via openssl, or the Windows .NET fallback; honest "unavailable" when neither works |
+| Web | Homepage, fingerprint and CDN detection, mixed content, forms, JS/CSS asset inventory, HTTP to HTTPS redirect |
+| Crawler | robots.txt, sitemap.xml, security.txt, same-host depth 1 crawl capped at 30 pages with a status map |
+| API Surface | Common API, swagger, openapi and graphql paths by status only, plus OPTIONS methods |
+| Exposure | Expanded sensitive-path list by HEAD status, cache-control on sensitive pages, directory listing markers |
+| Headers | Security headers, deep CSP analysis, HSTS strength, cookie flags, CORS |
+| Email Security | MX, SPF and DMARC policy parsing, common DKIM selectors |
+| Analyst | Severity ranking, transparent hardening score, retest diff vs the previous operation |
+| Blue Team | Remediation checklist per finding and a priority queue |
+| Reporter | Markdown report: plan, score, findings table, graph summary, diff, agent log |
+
+Every operation is saved in SQLite (`sec_operations`, `sec_findings`,
+`sec_entities`, `sec_relations`). The knowledge graph links host, IPs,
+subdomains, ports, services, URLs, technologies and findings, rendered as
+grouped entities plus an SVG node view. Reopen any past operation from
+history, and retests show new, fixed, and still-present findings by stable
+finding key. The hardening score starts at 100 and deducts per severity
+with caps, and the formula is printed in every report. Red mode frames the
+verdict as analyst risk; blue mode frames it as defense and remediation,
+with a fallback verdict if your local model is offline. You can also just
+ask in chat: "scan my site mumer.info", or "blue team check mumer.info".
+She shows an approval card first, same as every risky tool.
+
+### Optional sandbox tools
+
+The SECURITY panel detects Docker, WSL, nmap, whatweb, and nuclei and
+shows honestly what is installed, with install hints. Docker and WSL are
+detection only; Midori never pulls images or starts containers. The three
+runnable tools are allowlisted with fixed read-only arguments and no shell:
+nmap service/version scan of the scope host top ports, whatweb fingerprint,
+and nuclei with safe ssl/headers/misconfig templates only, rate limited,
+intrusive tags excluded. The target must equal the authorized scope host,
+the authorization checkbox is required, and each run needs your approval
+unless trusted full-access mode is on. Output is capped and stored as
+evidence on the operation. If a tool is missing, the panel says so; output
+is never faked.
+
+### MCP server mode
+
+Midori can serve her security tools to MCP clients over stdio:
+
+```powershell
+midori.exe --mcp
+```
+
+Tools: `security_plan`, `security_scan` (requires `authorized: true`),
+`security_operations`, and `security_report`. Example client config:
+
+```json
+{
+  "mcpServers": {
+    "midori-security": {
+      "command": "C:\\Users\\you\\AppData\\Local\\Midori\\midori.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Honest gaps vs full Decepticon: no Kali sandbox execution, no exploitation
+or post-exploitation agents, no interactive shells, and the local 4B model
+writes shorter verdicts than a cloud model. That is deliberate. This mode
+is a local, authorized, defensive operator console on your own models.
 
 ## Computer use: the Skydive clone
 
@@ -388,7 +454,7 @@ and wait for your tap, unless trusted full-access mode is on.
 | `remember_fact`, `forget_fact` | Save or remove a long term memory kept across chats | Instant |
 | `web_search` | DuckDuckGo search with titles, snippets, and source URLs | Instant |
 | `set_reminder`, `list_reminders`, `cancel_reminder` | Timers and reminders she speaks aloud when due | Instant |
-| `security_scan` | Authorized checks on one host: DNS, ports, headers, exposed files | **Your tap** |
+| `security_scan` | Full 16-agent authorized operation on one host, red or blue mode, saved report and graph | **Your tap** |
 | `computer_task` | Skydive session: look, click, drag, type, annotate, zoom, steer mid-task, up to 15 steps (50 trusted) | **Your tap** |
 | `annotate_screen`, `clear_annotations` | Draw or remove a teach-mode circle and label on the PC screen | Instant |
 | `list_ui_controls` | Foreground window controls via UI Automation, with percent centers | Instant |
@@ -503,6 +569,7 @@ Midori/
 ├── src/
 │   ├── main.rs           # Entry point, server thread, reminder ticker
 │   ├── tray.rs           # Windows tray icon, auto start toggle, Quit
+│   ├── security.rs       # 16-agent security operations, graph, sandbox, MCP
 │   ├── server.rs         # HTTP + WebSocket, chats, memories, reminders, approvals
 │   ├── llm.rs            # Ollama client, streaming, coder and vision calls
 │   ├── tools.rs          # PC tools, web search, risk levels, tool schemas
@@ -543,7 +610,7 @@ Midori/
 - [x] Eyes: photo sending and look at screen
 - [x] Refined glass UI with time-aware greeting
 - [x] Computer use: Skydive style look, click, type loop
-- [x] Security mode: Decepticon style console, authorized scans, model verdict
+- [x] Security mode: fuller Decepticon console, 16 agents, plan, graph, history, retest diff, red/blue modes, sandbox allowlist, MCP server, report export
 - [x] Long term memory across chats
 - [x] Web search with sources
 - [x] Reminders and timers she speaks aloud

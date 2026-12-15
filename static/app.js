@@ -551,6 +551,20 @@ function connectWs() {
       endLive("Waiting for your approval");
       appendApprovalCard(data);
       speak(`Approval needed. ${data.summary}`);
+    } else if (data.type === "security_agent") {
+      renderSecRoster(data.agents || []);
+    } else if (data.type === "security_plan") {
+      showSecPlan(data.plan || "");
+    } else if (data.type === "security_operation") {
+      secCurrentOperation = data.operation_id;
+      renderSecRoster(data.agents || []);
+      showSecPlan(data.plan || "");
+      showSecScore(data.score);
+      showSecDiff(data.diff);
+      renderSecFindings(data.findings || []);
+      document.getElementById("sec-report").classList.remove("hidden");
+      loadSecGraph(data.operation_id);
+      loadSecHistory();
     } else if (data.type === "security_result") {
       endLive("Operation complete");
       appendMessage("assistant", data.result, "system", null);
@@ -1195,6 +1209,230 @@ const secTarget = document.getElementById("sec-target");
 const secObjective = document.getElementById("sec-objective");
 const secAuthorized = document.getElementById("sec-authorized");
 const secStart = document.getElementById("sec-start");
+const SEC_AGENTS = ["Orchestrator","Planner","Recon","DNS","Subdomain","Port","TLS","Web","Crawler","API Surface","Exposure","Headers","Email Security","Analyst","Blue Team","Reporter"];
+let secMode = "red";
+let secCurrentOperation = null;
+let secSandboxTrusted = false;
+
+function renderSecRoster(agents) {
+  const roster = document.getElementById("sec-roster");
+  const byName = {};
+  (agents || []).forEach((a) => { byName[a.name] = a; });
+  roster.innerHTML = SEC_AGENTS.map((name) => {
+    const a = byName[name] || { status: "idle", findings: 0, detail: "" };
+    return `<div class="sec-agent ${escapeHtml(a.status)}" title="${escapeHtml(a.detail || "")}">
+      <span class="sec-agent-dot"></span>
+      <span class="sec-agent-name">${escapeHtml(name)}</span>
+      <span class="sec-agent-state">${escapeHtml(a.status)}${a.findings ? ` · ${a.findings}` : ""}</span>
+    </div>`;
+  }).join("");
+}
+renderSecRoster([]);
+
+function showSecPlan(plan) {
+  if (!plan) return;
+  document.getElementById("sec-plan").textContent = plan;
+  document.getElementById("sec-plan-wrap").classList.remove("hidden");
+}
+
+function showSecScore(score) {
+  const el = document.getElementById("sec-score");
+  if (score === undefined || score === null) return;
+  el.textContent = `SCORE ${score}/100`;
+  el.className = "sec-score " + (score >= 85 ? "good" : score >= 65 ? "warn" : "bad");
+}
+
+function showSecDiff(diff) {
+  const el = document.getElementById("sec-diff");
+  if (!diff) return;
+  const n = (diff.new_keys || []).length;
+  const f = (diff.fixed_keys || []).length;
+  const s = (diff.still_present_keys || []).length;
+  if (!n && !f && !s) {
+    el.textContent = "Retest diff: no previous operation on this target.";
+  } else {
+    el.innerHTML =
+      `<span class="sec-diff-badge new">${n} new</span>` +
+      `<span class="sec-diff-badge fixed">${f} fixed</span>` +
+      `<span class="sec-diff-badge still">${s} still present</span>`;
+  }
+  el.classList.remove("hidden");
+}
+
+function renderSecFindings(findings) {
+  const wrap = document.getElementById("sec-findings-wrap");
+  const el = document.getElementById("sec-findings");
+  if (!findings.length) {
+    el.innerHTML = `<p class="sec-empty">No findings. Clean surface.</p>`;
+  } else {
+    el.innerHTML = findings.map((f) => `
+      <div class="sec-finding ${escapeHtml(String(f.severity).toLowerCase())}">
+        <div class="sec-finding-head"><span class="sec-sev">${escapeHtml(f.severity)}</span>
+        <strong>${escapeHtml(f.title)}</strong><span class="sec-finding-agent">${escapeHtml(f.agent)}</span></div>
+        <p>${escapeHtml(f.evidence)}</p>
+        <p class="sec-remediation">${escapeHtml(f.remediation)}</p>
+      </div>`).join("");
+  }
+  wrap.classList.remove("hidden");
+}
+
+async function loadSecGraph(operationId) {
+  try {
+    const res = await fetch(`/api/security/operations/${encodeURIComponent(operationId)}/graph`);
+    const data = await res.json();
+    if (!data.ok) return;
+    const entities = data.entities || [];
+    const relations = data.relations || [];
+    const groups = {};
+    entities.forEach((e) => { (groups[e.kind] = groups[e.kind] || []).push(e); });
+    document.getElementById("sec-graph").innerHTML =
+      Object.keys(groups).sort().map((kind) => `
+        <div class="sec-graph-group"><span class="sec-graph-kind">${escapeHtml(kind)} (${groups[kind].length})</span>
+        ${groups[kind].slice(0, 30).map((e) => `<span class="sec-entity" title="${escapeHtml(e.detail || "")}">${escapeHtml(e.value)}</span>`).join("")}
+        </div>`).join("") +
+      `<p class="sec-empty">${relations.length} relations. Hover an entity for detail.</p>`;
+    // Simple SVG node layout: host in the center, up to 24 entities around it.
+    const nodes = entities.filter((e) => e.kind !== "host").slice(0, 24);
+    const cx = 260, cy = 150;
+    const host = entities.find((e) => e.kind === "host");
+    let svg = `<svg viewBox="0 0 520 300" role="img" aria-label="Knowledge graph">`;
+    nodes.forEach((e, i) => {
+      const angle = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
+      const x = cx + Math.cos(angle) * 205;
+      const y = cy + Math.sin(angle) * 112;
+      svg += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" class="sec-edge"/>`;
+      svg += `<circle cx="${x}" cy="${y}" r="5" class="sec-node ${escapeHtml(e.kind)}"><title>${escapeHtml(e.kind)}: ${escapeHtml(e.value)}</title></circle>`;
+      svg += `<text x="${x}" y="${y - 9}" class="sec-node-label">${escapeHtml(String(e.value).slice(0, 22))}</text>`;
+    });
+    svg += `<circle cx="${cx}" cy="${cy}" r="9" class="sec-node host"/>`;
+    svg += `<text x="${cx}" y="${cy - 14}" class="sec-node-label host">${escapeHtml(host ? host.value : "host")}</text>`;
+    svg += `</svg>`;
+    document.getElementById("sec-graph-svg").innerHTML = svg;
+    document.getElementById("sec-graph-wrap").classList.remove("hidden");
+  } catch { /* graph is best effort */ }
+}
+
+async function openSecOperation(id) {
+  try {
+    const res = await fetch(`/api/security/operations/${encodeURIComponent(id)}`);
+    const data = await res.json();
+    if (!data.ok) return;
+    const op = data.operation;
+    secCurrentOperation = op.id;
+    secTarget.value = op.host;
+    secObjective.value = op.objective || "";
+    setSecMode(op.mode === "blue" ? "blue" : "red");
+    showSecPlan(op.plan);
+    showSecScore(op.score);
+    try { showSecDiff(JSON.parse(op.diff_json || "{}")); } catch { /* ignore */ }
+    renderSecFindings(data.findings || []);
+    document.getElementById("sec-report").classList.remove("hidden");
+    loadSecGraph(op.id);
+    updateSecStart();
+  } catch { /* ignore */ }
+}
+
+async function loadSecHistory() {
+  const el = document.getElementById("sec-history");
+  try {
+    const res = await fetch("/api/security/operations");
+    const data = await res.json();
+    if (!data.ok || !data.operations.length) {
+      el.textContent = "No operations yet. Run one above.";
+      return;
+    }
+    el.innerHTML = data.operations.map((op) => {
+      const d = op.diff || {};
+      const badges = [
+        (d.new_keys || []).length ? `<span class="sec-diff-badge new">${d.new_keys.length} new</span>` : "",
+        (d.fixed_keys || []).length ? `<span class="sec-diff-badge fixed">${d.fixed_keys.length} fixed</span>` : "",
+      ].join("");
+      return `<button type="button" class="sec-history-item" data-op="${escapeHtml(op.id)}">
+        <span class="sec-history-host">${escapeHtml(op.host)}</span>
+        <span class="sec-history-meta">${escapeHtml(op.mode)} · score ${op.score}/100 · ${escapeHtml(String(op.created_at).slice(0, 16).replace("T", " "))}</span>
+        ${badges}
+      </button>`;
+    }).join("");
+    el.querySelectorAll("[data-op]").forEach((btn) => {
+      btn.addEventListener("click", () => openSecOperation(btn.dataset.op));
+    });
+  } catch {
+    el.textContent = "History unavailable.";
+  }
+}
+
+async function loadSecSandbox() {
+  const el = document.getElementById("sec-sandbox");
+  try {
+    const res = await fetch("/api/security/sandbox");
+    const data = await res.json();
+    if (!data.ok) { el.textContent = "Sandbox status unavailable."; return; }
+    secSandboxTrusted = !!data.trusted_full_access;
+    el.innerHTML = data.tools.map((t) => `
+      <div class="sec-tool ${t.available ? "available" : "missing"}">
+        <span class="sec-tool-name">${escapeHtml(t.name)}</span>
+        <span class="sec-tool-state">${t.available ? "installed" : "not installed"}</span>
+        <span class="sec-tool-desc">${escapeHtml(t.description)}${t.available ? "" : ` Hint: ${escapeHtml(t.install_hint)}`}</span>
+        ${t.runnable ? `<button type="button" class="sec-action-btn" data-tool="${escapeHtml(t.name)}" ${t.available ? "" : "disabled"}>Run ${escapeHtml(t.name)}</button>` : ""}
+      </div>`).join("") + `<div id="sec-sandbox-output"></div>`;
+    el.querySelectorAll("[data-tool]").forEach((btn) => {
+      btn.addEventListener("click", () => runSecSandbox(btn.dataset.tool));
+    });
+  } catch {
+    el.textContent = "Sandbox status unavailable.";
+  }
+}
+
+async function runSecSandbox(tool) {
+  const target = secTarget.value.trim();
+  if (!target || !secAuthorized.checked) {
+    appendMessage("assistant", "Sandbox tools need a target host and the authorization checkbox first.", "system", null);
+    return;
+  }
+  if (!secSandboxTrusted && !window.confirm(`Run allowlisted ${tool} against ${target}? Read-only recon, scope-locked to this host.`)) {
+    return;
+  }
+  const out = document.getElementById("sec-sandbox-output");
+  if (out) out.textContent = `Running ${tool}...`;
+  try {
+    const res = await fetch("/api/security/sandbox/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tool,
+        target,
+        operation_id: secCurrentOperation || "",
+        authorized: true,
+        approved: true,
+      }),
+    });
+    const data = await res.json();
+    if (out) {
+      out.innerHTML = data.ok
+        ? `<pre class="sec-pre">${escapeHtml(data.output)}</pre>`
+        : `<p class="sec-empty">${escapeHtml(data.error || "Sandbox run failed.")}</p>`;
+    }
+  } catch (e) {
+    if (out) out.textContent = `Sandbox run failed: ${e}`;
+  }
+}
+
+function setSecMode(mode) {
+  secMode = mode;
+  document.getElementById("sec-mode-red").classList.toggle("active", mode === "red");
+  document.getElementById("sec-mode-blue").classList.toggle("active", mode === "blue");
+  document.getElementById("sec-mode-red").setAttribute("aria-pressed", String(mode === "red"));
+  document.getElementById("sec-mode-blue").setAttribute("aria-pressed", String(mode === "blue"));
+  document.body.classList.toggle("blue-team", mode === "blue");
+}
+document.getElementById("sec-mode-red").addEventListener("click", () => setSecMode("red"));
+document.getElementById("sec-mode-blue").addEventListener("click", () => setSecMode("blue"));
+document.getElementById("sec-history-refresh").addEventListener("click", loadSecHistory);
+document.getElementById("sec-report").addEventListener("click", () => {
+  if (secCurrentOperation) {
+    window.open(`/api/security/operations/${encodeURIComponent(secCurrentOperation)}/report.md`, "_blank");
+  }
+});
 
 function setMode(security) {
   document.body.classList.toggle("security-mode", security);
@@ -1203,7 +1441,11 @@ function setMode(security) {
   tabSecurity.classList.toggle("active", security);
   tabChat.setAttribute("aria-pressed", String(!security));
   tabSecurity.setAttribute("aria-pressed", String(security));
-  if (security) secTarget.focus();
+  if (security) {
+    secTarget.focus();
+    loadSecHistory();
+    loadSecSandbox();
+  }
 }
 tabChat.addEventListener("click", () => setMode(false));
 tabSecurity.addEventListener("click", () => setMode(true));
@@ -1222,15 +1464,17 @@ secStart.addEventListener("click", () => {
     return;
   }
   removeEmptyState();
-  appendUser(`Security operation: ${target}`, null);
+  appendUser(`Security operation (${secMode}): ${target}`, null);
   startLive();
   addStep("security", `Operation started: ${target}`);
+  renderSecRoster([]);
   secStart.disabled = true;
   ws.send(JSON.stringify({
     type: "security_scan",
     chat_id: currentChatId,
     target,
     objective: secObjective.value.trim(),
+    mode: secMode,
     authorized: true,
   }));
   scrollToBottom();

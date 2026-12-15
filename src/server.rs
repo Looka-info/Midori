@@ -114,6 +114,8 @@ enum WsClientMsg {
         target: String,
         #[serde(default)]
         objective: String,
+        #[serde(default)]
+        mode: String,
         authorized: bool,
     },
 }
@@ -165,6 +167,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/memories/{id}/delete", post(delete_memory))
         .route("/api/reminders", get(list_reminders_api))
         .route("/api/reminders/{id}/delete", post(delete_reminder_api))
+        .route("/api/security/operations", get(list_sec_operations))
+        .route("/api/security/operations/{id}", get(get_sec_operation))
+        .route("/api/security/operations/{id}/graph", get(sec_operation_graph))
+        .route(
+            "/api/security/operations/{id}/report.md",
+            get(sec_operation_report),
+        )
+        .route("/api/security/sandbox", get(sec_sandbox_status))
+        .route("/api/security/sandbox/run", post(sec_sandbox_run))
         .route("/api/history", get(history))
         .route("/api/clear", post(clear_history))
         .route("/ws/chat", get(ws_handler))
@@ -766,6 +777,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 chat_id,
                 target,
                 objective,
+                mode,
                 authorized,
             } => {
                 if !authorized {
@@ -779,7 +791,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let label = format!("Security scan: {target}");
                 let _ = state.db.add_message_in_chat(&chat_id, "user", &label, None, None);
                 let (result, ok) =
-                    run_security_scan(&state, &ws_tx, &target, &objective).await;
+                    run_security_scan(&state, &ws_tx, &target, &objective, &mode).await;
                 let _ = state.db.add_message_in_chat(&chat_id, "assistant", &result, Some("system"), None);
                 send_json(
                     &ws_tx,
@@ -1184,7 +1196,8 @@ async fn execute_risky_tool(
             .get("objective")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let (result, ok) = run_security_scan(state, sender, target, objective).await;
+        let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("red");
+        let (result, ok) = run_security_scan(state, sender, target, objective, mode).await;
         return (result, None, ok);
     }
     // Skydive pauses before permanent deletion even when the owner has
@@ -2039,46 +2052,291 @@ mod computer_tests {
     }
 }
 
-/* ---------- Security mode, Decepticon style ---------- */
+/* ---------- Security mode, fuller Decepticon style ---------- */
+
+fn unauthorized() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "ok": false, "error": "Unauthorized" })),
+    )
+}
+
+async fn list_sec_operations(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    match state.db.list_sec_operations(50) {
+        Ok(ops) => {
+            let items: Vec<Value> = ops
+                .iter()
+                .map(|op| {
+                    json!({
+                        "id": op.id,
+                        "host": op.host,
+                        "objective": op.objective,
+                        "mode": op.mode,
+                        "status": op.status,
+                        "score": op.score,
+                        "created_at": op.created_at,
+                        "finished_at": op.finished_at,
+                        "diff": serde_json::from_str::<Value>(&op.diff_json).unwrap_or(json!({})),
+                    })
+                })
+                .collect();
+            Json(json!({ "ok": true, "operations": items })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_sec_operation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    match state.db.get_sec_operation(&id) {
+        Ok(Some(op)) => {
+            let findings = state.db.list_sec_findings(&id).unwrap_or_default();
+            Json(json!({
+                "ok": true,
+                "operation": op,
+                "findings": findings,
+                "agents": crate::security::AGENTS,
+            }))
+            .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Operation not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn sec_operation_graph(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    match state.db.sec_graph(&id) {
+        Ok((entities, relations)) => Json(json!({
+            "ok": true,
+            "entities": entities,
+            "relations": relations,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn sec_operation_report(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    match state.db.get_sec_operation(&id) {
+        Ok(Some(op)) => {
+            let filename = format!("midori-security-{}-{}.md", op.host, &op.id[..8.min(op.id.len())]);
+            (
+                [
+                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{filename}\""),
+                    ),
+                ],
+                op.report,
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Operation not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn sec_sandbox_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    Json(json!({
+        "ok": true,
+        "tools": crate::security::sandbox_availability(),
+        "trusted_full_access": trusted_full_access(&state),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SandboxRunReq {
+    tool: String,
+    target: String,
+    #[serde(default)]
+    operation_id: String,
+    #[serde(default)]
+    authorized: bool,
+    #[serde(default)]
+    approved: bool,
+}
+
+async fn sec_sandbox_run(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SandboxRunReq>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return unauthorized().into_response();
+    }
+    if !body.authorized {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": "Sandbox tools need your authorization confirmation for this one host."
+            })),
+        )
+            .into_response();
+    }
+    if !trusted_full_access(&state) && !body.approved {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "approval_required": true,
+                "error": "Approve this sandbox tool run first, or turn on trusted full access."
+            })),
+        )
+            .into_response();
+    }
+    // Scope is the operation host when an operation is named, else the
+    // target itself after validation. Either way the allowlist builder
+    // rejects anything that does not clean to exactly that host.
+    let scope = if body.operation_id.trim().is_empty() {
+        body.target.clone()
+    } else {
+        match state.db.get_sec_operation(body.operation_id.trim()) {
+            Ok(Some(op)) => op.host,
+            _ => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "ok": false, "error": "Operation not found" })),
+                )
+                    .into_response()
+            }
+        }
+    };
+    match crate::security::run_sandbox_tool(&body.tool, &body.target, &scope).await {
+        Ok(output) => {
+            if !body.operation_id.trim().is_empty() {
+                let _ = state.db.append_sec_evidence(
+                    body.operation_id.trim(),
+                    &format!("{} on {}", body.tool, scope),
+                    &output,
+                );
+            }
+            let _ = state.db.add_message(
+                "assistant",
+                &format!("Sandbox {} output for {}:\n\n```text\n{}\n```", body.tool, scope, output),
+                Some("system"),
+                None,
+            );
+            Json(json!({ "ok": true, "tool": body.tool, "target": scope, "output": output }))
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
 
 async fn run_security_scan(
     state: &Arc<AppState>,
     sender: &WsOut,
     target_raw: &str,
     objective: &str,
+    mode: &str,
 ) -> (String, bool) {
-    let Some(host) = crate::tools::clean_target(target_raw) else {
+    let Some(host) = crate::security::clean_target(target_raw) else {
         return (
-            "Security scan stopped: give me one valid host, like example.com.".to_string(),
+            "Security operation stopped: give me one valid host, like example.com.".to_string(),
             false,
         );
     };
-
-    for phase in [
-        format!("Recon agent: resolving {host} and mapping open ports"),
-        "Web agent: HTTPS headers, redirect, exposed files".to_string(),
-        "Orchestrator: ranking findings by severity".to_string(),
-    ] {
-        send_json(
-            sender,
-            json!({ "type": "status", "stage": "security", "text": phase }),
-        )
-        .await;
-    }
-
-    let host_clone = host.clone();
-    let report = match tokio::task::spawn_blocking(move || {
-        crate::tools::security_scan_native(&host_clone)
-    })
+    let mode = if mode == "blue" { "blue" } else { "red" };
+    let previous = state
+        .db
+        .previous_sec_finding_keys(&host, None)
+        .unwrap_or_default();
+    let progress_tx = sender.clone();
+    let progress: crate::security::ProgressFn = Arc::new(move |value: Value| {
+        let _ = progress_tx.send(value);
+    });
+    let result = match crate::security::run_operation(
+        &host,
+        objective,
+        mode,
+        &previous,
+        Some(progress),
+    )
     .await
     {
-        Ok(r) => r,
-        Err(e) => return (format!("Security scan failed: {e}"), false),
+        Ok(result) => result,
+        Err(e) => return (format!("Security operation failed: {e}"), false),
     };
-
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    if let Err(e) = state.db.save_sec_operation(&operation_id, &result, None) {
+        tracing::warn!("save security operation failed: {e}");
+    }
     send_json(
         sender,
-        json!({ "type": "status", "stage": "security", "text": "Analyst agent: Midori is writing the verdict" }),
+        json!({
+            "type": "security_operation",
+            "operation_id": operation_id,
+            "host": result.host,
+            "mode": result.mode,
+            "score": result.score,
+            "findings": result.findings,
+            "agents": result.agents,
+            "diff": result.diff,
+            "plan": result.plan,
+        }),
     )
     .await;
 
@@ -2087,18 +2345,42 @@ async fn run_security_scan(
     } else {
         objective.trim().to_string()
     };
+    let system_prompt = if mode == "blue" {
+        "You are Midori's blue team lead for an authorized assessment. Read the findings and write a short defense verdict: hardening score meaning in one line, the remediation order, and what to retest first. Be direct, no fluff, never invent findings that are not in the summary."
+    } else {
+        "You are Midori's security analyst for an authorized test. Read the findings and write a short verdict: overall risk in one line, the top fixes in priority order, and the next authorized check worth running. Be direct, no fluff, never invent findings that are not in the summary."
+    };
     let verdict = state
         .ollama
         .ask_chat(
             &state.config,
-            "You are Midori's security analyst for an authorized test. Read the native scan findings and write a short verdict: overall risk in one line, the top fixes in priority order, and the next authorized check worth running. Be direct, no fluff, never invent findings that are not in the report.",
-            &format!("Objective: {objective_line}\n\n{report}"),
+            system_prompt,
+            &format!("Objective: {objective_line}\n\n{}", result.summary),
         )
         .await
-        .unwrap_or_else(|e| format!("Analyst verdict unavailable ({e}). The raw findings above still stand."));
-
+        .unwrap_or_else(|e| {
+            format!(
+                "Model verdict unavailable ({e}). Fallback: score {}/100 with {} findings. Work the Blue Team priority queue in the report from the top, then retest.",
+                result.score,
+                result.findings.len()
+            )
+        });
+    let full_report = format!(
+        "{}\n## {} verdict\n\n{}\n",
+        result.report,
+        if mode == "blue" { "Blue team" } else { "Analyst" },
+        verdict
+    );
+    let _ = state
+        .db
+        .update_sec_operation_verdict(&operation_id, &verdict, &full_report);
     (
-        format!("{report}\n### Analyst verdict\n\n{verdict}"),
+        format!(
+            "{}\n### {} verdict\n\n{}\n\nOperation saved. Open the SECURITY tab for the plan, graph, history, sandbox tools, and the full report download.",
+            result.summary,
+            if mode == "blue" { "Blue team" } else { "Analyst" },
+            verdict
+        ),
         true,
     )
 }

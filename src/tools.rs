@@ -179,12 +179,13 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "security_scan",
-                "description": "Authorized security checks on ONE host the user owns or is authorized to test: DNS, common open ports, HTTPS security headers, HTTP redirect, exposed file status. Use when the user asks to scan, audit, or check the security of their own site or an authorized target. Needs the owner's approval tap first, unless trusted full-access mode is on. Never use on targets the user does not own or lack authorization for.",
+                "description": "Full authorized security operation on ONE host the user owns or is authorized to test: 16-agent defensive pipeline with plan, DNS and email policy, subdomains, ports, TLS, web crawl, API surface, exposure status checks, headers and CSP, hardening score, knowledge graph, retest diff, and a saved markdown report. Use when the user asks to scan, audit, or check the security of their own site or an authorized target. Needs the owner's approval tap first, unless trusted full-access mode is on. Never use on targets the user does not own or lack authorization for.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "target": { "type": "string", "description": "Single host, e.g. example.com" },
-                        "objective": { "type": "string", "description": "What the user wants checked" }
+                        "objective": { "type": "string", "description": "What the user wants checked" },
+                        "mode": { "type": "string", "enum": ["red", "blue"], "description": "red for authorized recon, blue for defense and remediation focus" }
                     },
                     "required": ["target"]
                 }
@@ -1389,280 +1390,10 @@ mod tests {
     }
 }
 
-/* ---------- Security mode: authorized recon and exposure checks ---------- */
+/* ---------- Security mode lives in crate::security ---------- */
 
-pub fn clean_target(raw: &str) -> Option<String> {
-    let mut host = raw.trim().to_lowercase();
-    for prefix in ["https://", "http://"] {
-        if let Some(rest) = host.strip_prefix(prefix) {
-            host = rest.to_string();
-        }
-    }
-    host = host
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split('?')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches('.')
-        .to_string();
-    if host.is_empty()
-        || host.contains(' ')
-        || !(host.contains('.') || host == "localhost")
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
-        return None;
-    }
-    Some(host)
-}
-
-fn curl_headers(url: &str) -> String {
-    let out = hidden_command("curl")
-        .args(["-sIL", "--max-redirs", "5", "-m", "10", "-A", "Midori-Security/1.0", url])
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        Err(_) => String::new(),
-    }
-}
-
-fn curl_status(url: &str) -> String {
-    let out = hidden_command("curl")
-        .args([
-            "-sL",
-            "--max-redirs",
-            "5",
-            "-o",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-            "-w",
-            "%{http_code}",
-            "-m",
-            "6",
-            "-A",
-            "Midori-Security/1.0",
-            url,
-        ])
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Err(_) => "000".to_string(),
-    }
-}
-
-/// Native authorized checks against ONE host: DNS, common ports, HTTP
-/// security headers, and exposed-file status. No exploitation, no brute
-/// force, no credential attacks, and response bodies of sensitive paths
-/// are never downloaded.
-pub fn security_scan_native(host: &str) -> String {
-    use std::net::{TcpStream, ToSocketAddrs};
-
-    let mut findings: Vec<(String, String, String)> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-
-    // DNS
-    let ips: Vec<String> = format!("{host}:443")
-        .to_socket_addrs()
-        .map(|addrs| {
-            let mut v: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
-            v.sort();
-            v.dedup();
-            v
-        })
-        .unwrap_or_default();
-    if ips.is_empty() {
-        findings.push((
-            "Info".into(),
-            "DNS did not resolve".into(),
-            format!("{host} returned no addresses from this PC."),
-        ));
-    } else {
-        notes.push(format!("DNS: {}", ips.join(", ")));
-    }
-
-    // Common ports, parallel connect checks
-    let ports: [(u16, &str); 16] = [
-        (21, "FTP"),
-        (22, "SSH"),
-        (23, "Telnet"),
-        (25, "SMTP"),
-        (53, "DNS"),
-        (80, "HTTP"),
-        (110, "POP3"),
-        (143, "IMAP"),
-        (443, "HTTPS"),
-        (445, "SMB"),
-        (3306, "MySQL"),
-        (3389, "RDP"),
-        (5432, "PostgreSQL"),
-        (6379, "Redis"),
-        (8080, "HTTP alt"),
-        (27017, "MongoDB"),
-    ];
-    let mut handles = Vec::new();
-    for (port, name) in ports {
-        let host_owned = host.to_string();
-        handles.push(std::thread::spawn(move || {
-            let open = format!("{host_owned}:{port}")
-                .to_socket_addrs()
-                .ok()
-                .and_then(|mut addrs| addrs.next())
-                .map(|addr| {
-                    TcpStream::connect_timeout(&addr, Duration::from_millis(1400)).is_ok()
-                })
-                .unwrap_or(false);
-            (port, name, open)
-        }));
-    }
-    let mut open_ports: Vec<String> = Vec::new();
-    for handle in handles {
-        if let Ok((port, name, true)) = handle.join() {
-            open_ports.push(format!("{port} {name}"));
-            let severity = match port {
-                23 | 445 | 6379 | 27017 => Some("High"),
-                21 | 3306 | 3389 | 5432 => Some("Medium"),
-                _ => None,
-            };
-            if let Some(sev) = severity {
-                findings.push((
-                    sev.into(),
-                    format!("Sensitive port open: {port} {name}"),
-                    "Confirm this is intentional, firewalled, and patched. Databases and remote access should rarely face the internet.".into(),
-                ));
-            }
-        }
-    }
-    notes.push(format!(
-        "Open ports: {}",
-        if open_ports.is_empty() {
-            "none of the common 16".to_string()
-        } else {
-            open_ports.join(", ")
-        }
-    ));
-
-    // HTTPS headers, final block after any redirects (apex to www etc.)
-    let raw_headers = curl_headers(&format!("https://{host}/"));
-    let headers = raw_headers
-        .split("\r\n\r\n")
-        .filter(|block| block.trim_start().to_lowercase().starts_with("http/"))
-        .last()
-        .unwrap_or("")
-        .to_string();
-    let lower = headers.to_lowercase();
-    if headers.is_empty() {
-        findings.push((
-            "Medium".into(),
-            "HTTPS did not answer".into(),
-            "No headers returned on https. Check TLS setup and redirects.".into(),
-        ));
-    } else {
-        let status_line = headers.lines().next().unwrap_or("").trim().to_string();
-        notes.push(format!("HTTPS: {status_line}"));
-        for line in headers.lines() {
-            let l = line.to_lowercase();
-            if l.starts_with("server:") || l.starts_with("x-powered-by:") {
-                notes.push(format!("Fingerprint: {}", line.trim()));
-                findings.push((
-                    "Low".into(),
-                    "Version fingerprint header".into(),
-                    format!("{} reveals stack details. Consider removing it.", line.trim()),
-                ));
-            }
-        }
-        let checks: [(&str, &str, &str); 6] = [
-            ("strict-transport-security", "HSTS missing", "Add Strict-Transport-Security so browsers never downgrade to HTTP."),
-            ("content-security-policy", "CSP missing", "Add a Content-Security-Policy to limit script injection impact."),
-            ("x-frame-options", "Clickjacking header missing", "Add X-Frame-Options or CSP frame-ancestors."),
-            ("x-content-type-options", "MIME sniffing header missing", "Add X-Content-Type-Options: nosniff."),
-            ("referrer-policy", "Referrer-Policy missing", "Add a Referrer-Policy to limit URL leakage."),
-            ("permissions-policy", "Permissions-Policy missing", "Add a Permissions-Policy for camera, mic, and location."),
-        ];
-        for (header, title, fix) in checks {
-            if !lower.contains(header) {
-                let sev = if header == "strict-transport-security" || header == "content-security-policy" {
-                    "Medium"
-                } else {
-                    "Low"
-                };
-                findings.push((sev.into(), title.into(), fix.into()));
-            }
-        }
-        if lower.contains("access-control-allow-origin: *") {
-            findings.push((
-                "Medium".into(),
-                "CORS allows any origin".into(),
-                "Access-Control-Allow-Origin: * on the homepage. Confirm no authenticated API inherits this.".into(),
-            ));
-        }
-    }
-
-    // HTTP should redirect to HTTPS
-    let http_headers = curl_headers(&format!("http://{host}/")).to_lowercase();
-    if !http_headers.is_empty()
-        && http_headers.contains("200")
-        && !http_headers.contains("location: https://")
-    {
-        findings.push((
-            "Medium".into(),
-            "HTTP serves content without HTTPS redirect".into(),
-            "Plain HTTP returned success. Redirect all HTTP to HTTPS.".into(),
-        ));
-    }
-
-    // Exposed paths: status only, bodies never downloaded
-    for (path, sev, title) in [
-        ("/.env", "Critical", "Environment file exposed"),
-        ("/.git/HEAD", "Critical", "Git repository exposed"),
-        ("/wp-config.php.bak", "High", "Config backup exposed"),
-        ("/backup.zip", "High", "Backup archive exposed"),
-        ("/admin", "Info", "Admin path answers"),
-        ("/login", "Info", "Login path answers"),
-        ("/robots.txt", "Info", "robots.txt present"),
-    ] {
-        let code = curl_status(&format!("https://{host}{path}"));
-        if code == "200" {
-            findings.push((
-                sev.into(),
-                format!("{title}: {path}"),
-                if sev == "Critical" || sev == "High" {
-                    "This returned HTTP 200. Block it at the server now and rotate any secrets it may contain.".into()
-                } else {
-                    "Noted for the attack surface map. Confirm it is hardened and rate limited.".into()
-                },
-            ));
-        }
-    }
-
-    let order = |sev: &str| match sev {
-        "Critical" => 0,
-        "High" => 1,
-        "Medium" => 2,
-        "Low" => 3,
-        _ => 4,
-    };
-    findings.sort_by_key(|f| order(&f.0));
-
-    let mut report = format!("## Security scan: {host}\n\n");
-    for note in &notes {
-        report.push_str(&format!("- {note}\n"));
-    }
-    report.push_str("\n### Findings\n\n");
-    if findings.is_empty() {
-        report.push_str("No findings from the native checks. Clean surface.\n");
-    } else {
-        for (sev, title, detail) in &findings {
-            report.push_str(&format!("- **[{sev}] {title}** {detail}\n"));
-        }
-    }
-    report
-}
+#[allow(unused_imports)]
+pub use crate::security::clean_target;
 
 fn strip_html_tags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -1820,15 +1551,7 @@ pub async fn web_search_async(query: &str) -> String {
 
 #[cfg(test)]
 mod security_tests {
-    use super::{clean_target, parse_ddg_html};
-
-    #[test]
-    fn cleans_and_rejects_targets() {
-        assert_eq!(clean_target("https://Example.com/path?x=1").as_deref(), Some("example.com"));
-        assert_eq!(clean_target("mumer.info").as_deref(), Some("mumer.info"));
-        assert_eq!(clean_target("not a host"), None);
-        assert_eq!(clean_target(""), None);
-    }
+    use super::parse_ddg_html;
 
     #[test]
     fn parses_ddg_results() {

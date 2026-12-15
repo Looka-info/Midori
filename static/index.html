@@ -77,6 +77,11 @@
         <span class="sec-title">OPERATION</span>
         <span class="sec-badge">AUTHORIZED ONLY</span>
       </div>
+      <div class="sec-mode-row" role="group" aria-label="Security mode">
+        <button id="sec-mode-red" class="sec-mode-btn active" type="button" aria-pressed="true">RED TEAM</button>
+        <button id="sec-mode-blue" class="sec-mode-btn blue" type="button" aria-pressed="false">BLUE TEAM</button>
+        <span id="sec-score" class="sec-score hidden"></span>
+      </div>
       <div class="sec-grid">
         <label class="sec-field">
           <span>TARGET HOST</span>
@@ -87,15 +92,35 @@
           <input id="sec-objective" type="text" placeholder="Check my site security posture" autocomplete="off" />
         </label>
       </div>
-      <div class="sec-phases" aria-hidden="true">
-        <span>ORCHESTRATOR</span><span>RECON AGENT</span><span>WEB AGENT</span><span>ANALYST</span>
-      </div>
+      <div id="sec-roster" class="sec-roster" aria-label="Security agents"></div>
       <label class="sec-auth">
         <input id="sec-authorized" type="checkbox" />
         <span>I own this target or I am authorized to test it. Scope is this one host.</span>
       </label>
       <button id="sec-start" class="btn-sec" disabled>START OPERATION</button>
-      <p class="sec-note">Native checks on your PC: DNS, open ports, HTTPS headers, exposed files. Your abliterated model writes the verdict. No brute force, no exploitation.</p>
+      <p class="sec-note">16 agents on your PC: plan, DNS and email policy, subdomains, ports, TLS, web crawl, API surface, exposure status, headers and CSP, score, graph, retest diff. Your local model writes the verdict. No exploitation, no brute force, sensitive bodies never downloaded.</p>
+      <div id="sec-diff" class="sec-diff hidden"></div>
+      <details id="sec-plan-wrap" class="sec-details hidden">
+        <summary>Operation plan</summary>
+        <pre id="sec-plan" class="sec-pre"></pre>
+      </details>
+      <details id="sec-graph-wrap" class="sec-details hidden">
+        <summary>Knowledge graph</summary>
+        <div id="sec-graph-svg" class="sec-graph-svg"></div>
+        <div id="sec-graph" class="sec-graph"></div>
+      </details>
+      <details id="sec-findings-wrap" class="sec-details hidden">
+        <summary>Findings and remediation queue</summary>
+        <div id="sec-findings" class="sec-findings"></div>
+      </details>
+      <div class="sec-actions">
+        <button id="sec-report" class="sec-action-btn hidden" type="button">Download report.md</button>
+        <button id="sec-history-refresh" class="sec-action-btn" type="button">Refresh history</button>
+      </div>
+      <div class="sec-subhead">SANDBOX TOOLS (OPTIONAL, ALLOWLISTED)</div>
+      <div id="sec-sandbox" class="sec-sandbox">Checking installed tools...</div>
+      <div class="sec-subhead">OPERATION HISTORY</div>
+      <div id="sec-history" class="sec-history">No operations loaded yet.</div>
     </section>
 
     <main id="chat-log" class="chat-log" aria-live="polite">

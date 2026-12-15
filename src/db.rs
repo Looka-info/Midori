@@ -69,6 +69,24 @@ pub struct SkydiveStepRecord {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SecOperationRecord {
+    pub id: String,
+    pub host: String,
+    pub objective: String,
+    pub mode: String,
+    pub status: String,
+    pub score: i64,
+    pub plan: String,
+    pub summary: String,
+    pub report: String,
+    pub verdict: Option<String>,
+    pub agent_log_json: String,
+    pub diff_json: String,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReminderRecord {
     pub id: i64,
     pub text: String,
@@ -134,6 +152,51 @@ impl Database {
                 reason TEXT NOT NULL,
                 screenshot_url TEXT,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sec_operations (
+                id TEXT PRIMARY KEY,
+                host TEXT NOT NULL,
+                objective TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                score INTEGER NOT NULL DEFAULT 0,
+                plan TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                report TEXT NOT NULL DEFAULT '',
+                verdict TEXT,
+                agent_log_json TEXT NOT NULL DEFAULT '[]',
+                diff_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS sec_findings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_id TEXT NOT NULL,
+                finding_key TEXT NOT NULL,
+                agent TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                remediation TEXT NOT NULL,
+                UNIQUE(operation_id, finding_key)
+            );
+            CREATE TABLE IF NOT EXISTS sec_entities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                value TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                UNIQUE(operation_id, kind, value)
+            );
+            CREATE TABLE IF NOT EXISTS sec_relations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                operation_id TEXT NOT NULL,
+                from_kind TEXT NOT NULL,
+                from_value TEXT NOT NULL,
+                relation TEXT NOT NULL,
+                to_kind TEXT NOT NULL,
+                to_value TEXT NOT NULL,
+                UNIQUE(operation_id, from_kind, from_value, relation, to_kind, to_value)
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -701,6 +764,232 @@ impl Database {
         Ok(rows)
     }
 
+
+    /* ---------- Security operations, findings, knowledge graph ---------- */
+
+    pub fn save_sec_operation(
+        &self,
+        id: &str,
+        result: &crate::security::OperationResult,
+        verdict: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT OR REPLACE INTO sec_operations
+             (id, host, objective, mode, status, score, plan, summary, report, verdict, agent_log_json, diff_json, created_at, finished_at)
+             VALUES (?1, ?2, ?3, ?4, 'done', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+            params![
+                id,
+                result.host,
+                result.objective,
+                result.mode,
+                result.score,
+                result.plan,
+                result.summary,
+                result.report,
+                verdict,
+                serde_json::to_string(&result.agent_log).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&result.diff).unwrap_or_else(|_| "{}".into()),
+                now
+            ],
+        )?;
+        conn.execute("DELETE FROM sec_findings WHERE operation_id = ?1", params![id])?;
+        conn.execute("DELETE FROM sec_entities WHERE operation_id = ?1", params![id])?;
+        conn.execute("DELETE FROM sec_relations WHERE operation_id = ?1", params![id])?;
+        for f in &result.findings {
+            conn.execute(
+                "INSERT OR IGNORE INTO sec_findings
+                 (operation_id, finding_key, agent, severity, title, evidence, remediation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, f.key, f.agent, f.severity, f.title, f.evidence, f.remediation],
+            )?;
+        }
+        for e in &result.entities {
+            conn.execute(
+                "INSERT OR IGNORE INTO sec_entities (operation_id, kind, value, detail)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, e.kind, e.value, e.detail],
+            )?;
+        }
+        for r in &result.relations {
+            conn.execute(
+                "INSERT OR IGNORE INTO sec_relations
+                 (operation_id, from_kind, from_value, relation, to_kind, to_value)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, r.from_kind, r.from_value, r.relation, r.to_kind, r.to_value],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn update_sec_operation_verdict(
+        &self,
+        id: &str,
+        verdict: &str,
+        report: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sec_operations SET verdict = ?1, report = ?2 WHERE id = ?3",
+            params![verdict, report, id],
+        )?;
+        Ok(())
+    }
+
+    fn sec_operation_from_row(row: &rusqlite::Row<'_>) -> Result<SecOperationRecord, rusqlite::Error> {
+        Ok(SecOperationRecord {
+            id: row.get(0)?,
+            host: row.get(1)?,
+            objective: row.get(2)?,
+            mode: row.get(3)?,
+            status: row.get(4)?,
+            score: row.get(5)?,
+            plan: row.get(6)?,
+            summary: row.get(7)?,
+            report: row.get(8)?,
+            verdict: row.get(9)?,
+            agent_log_json: row.get(10)?,
+            diff_json: row.get(11)?,
+            created_at: row.get(12)?,
+            finished_at: row.get(13)?,
+        })
+    }
+
+    pub fn list_sec_operations(&self, limit: usize) -> Result<Vec<SecOperationRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, host, objective, mode, status, score, plan, summary, report, verdict, agent_log_json, diff_json, created_at, finished_at
+             FROM sec_operations ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], Self::sec_operation_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_sec_operation(&self, id: &str) -> Result<Option<SecOperationRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, host, objective, mode, status, score, plan, summary, report, verdict, agent_log_json, diff_json, created_at, finished_at
+             FROM sec_operations WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], Self::sec_operation_from_row)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_sec_findings(
+        &self,
+        operation_id: &str,
+    ) -> Result<Vec<crate::security::Finding>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT finding_key, agent, severity, title, evidence, remediation
+             FROM sec_findings WHERE operation_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![operation_id], |row| {
+                Ok(crate::security::Finding {
+                    key: row.get(0)?,
+                    agent: row.get(1)?,
+                    severity: row.get(2)?,
+                    title: row.get(3)?,
+                    evidence: row.get(4)?,
+                    remediation: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn sec_graph(
+        &self,
+        operation_id: &str,
+    ) -> Result<(Vec<crate::security::Entity>, Vec<crate::security::Relation>), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let entities = {
+            let mut stmt = conn.prepare(
+                "SELECT kind, value, detail FROM sec_entities WHERE operation_id = ?1 ORDER BY kind, value",
+            )?;
+            let rows = stmt
+                .query_map(params![operation_id], |row| {
+                    Ok(crate::security::Entity {
+                        kind: row.get(0)?,
+                        value: row.get(1)?,
+                        detail: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let relations = {
+            let mut stmt = conn.prepare(
+                "SELECT from_kind, from_value, relation, to_kind, to_value
+                 FROM sec_relations WHERE operation_id = ?1 ORDER BY from_value, relation, to_value",
+            )?;
+            let rows = stmt
+                .query_map(params![operation_id], |row| {
+                    Ok(crate::security::Relation {
+                        from_kind: row.get(0)?,
+                        from_value: row.get(1)?,
+                        relation: row.get(2)?,
+                        to_kind: row.get(3)?,
+                        to_value: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        Ok((entities, relations))
+    }
+
+    /// Finding keys from the most recent finished operation on this
+    /// host, for the retest diff. Empty when there is no previous run.
+    pub fn previous_sec_finding_keys(
+        &self,
+        host: &str,
+        exclude_operation_id: Option<&str>,
+    ) -> Result<Vec<String>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let previous_id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM sec_operations
+                 WHERE host = ?1 AND status = 'done' AND (?2 IS NULL OR id != ?2)
+                 ORDER BY created_at DESC LIMIT 1",
+                params![host, exclude_operation_id],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(previous_id) = previous_id else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = conn.prepare(
+            "SELECT finding_key FROM sec_findings WHERE operation_id = ?1 ORDER BY finding_key",
+        )?;
+        let rows = stmt
+            .query_map(params![previous_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn append_sec_evidence(
+        &self,
+        operation_id: &str,
+        title: &str,
+        evidence: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO sec_entities (operation_id, kind, value, detail)
+             VALUES (?1, 'sandbox_evidence', ?2, ?3)",
+            params![operation_id, title, evidence],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_reminder(&self, id: i64) -> Result<usize, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
@@ -761,6 +1050,58 @@ mod tests {
         assert_eq!(db.trusted_full_access(), Some(true));
         db.set_trusted_full_access(false).unwrap();
         assert_eq!(db.trusted_full_access(), Some(false));
+    }
+
+    #[test]
+    fn test_security_operation_graph_roundtrip() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let result = crate::security::OperationResult {
+            host: "example.com".into(),
+            objective: "Check".into(),
+            mode: "red".into(),
+            plan: "plan".into(),
+            score: 82,
+            findings: vec![crate::security::Finding {
+                key: "header:missing:csp".into(),
+                agent: "Headers".into(),
+                severity: "Medium".into(),
+                title: "CSP missing".into(),
+                evidence: "absent".into(),
+                remediation: "Add CSP".into(),
+            }],
+            entities: vec![
+                crate::security::Entity { kind: "host".into(), value: "example.com".into(), detail: String::new() },
+                crate::security::Entity { kind: "host".into(), value: "example.com".into(), detail: "dupe".into() },
+            ],
+            relations: vec![crate::security::Relation {
+                from_kind: "host".into(),
+                from_value: "example.com".into(),
+                relation: "has_finding".into(),
+                to_kind: "finding".into(),
+                to_value: "header:missing:csp".into(),
+            }],
+            agents: Vec::new(),
+            agent_log: vec!["[Analyst] done".into()],
+            diff: Default::default(),
+            summary: "summary".into(),
+            report: "report".into(),
+        };
+        db.save_sec_operation("op-1", &result, Some("verdict")).unwrap();
+        let ops = db.list_sec_operations(10).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].score, 82);
+        assert_eq!(db.list_sec_findings("op-1").unwrap().len(), 1);
+        let (entities, relations) = db.sec_graph("op-1").unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(relations.len(), 1);
+        assert_eq!(
+            db.previous_sec_finding_keys("example.com", None).unwrap(),
+            vec!["header:missing:csp".to_string()]
+        );
+        assert!(db
+            .previous_sec_finding_keys("example.com", Some("op-1"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
