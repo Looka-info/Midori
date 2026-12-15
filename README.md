@@ -1,31 +1,147 @@
-# Midori
+<p align="center">
+  <img src="docs/banner.svg" alt="Midori, your local AI assistant" width="100%" />
+</p>
 
-Local GPU-powered Jarvis assistant written in **Rust** (`axum` + `tokio` + `sysinfo` + `xcap` + `rusqlite`) and controlled from your phone via a **Mobile Web App (PWA)** over Wi-Fi or Tailscale.
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-axum%20%2B%20tokio-dea584?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/Ollama-local%20GPU-34d399?style=flat-square" alt="Ollama" />
+  <img src="https://img.shields.io/badge/chat-abliterated-0e9f6e?style=flat-square" alt="Abliterated chat model" />
+  <img src="https://img.shields.io/badge/platform-Windows-2b6cb0?style=flat-square" alt="Windows" />
+  <img src="https://img.shields.io/badge/cloud-none-26332c?style=flat-square" alt="No cloud" />
+</p>
 
-## Models (GTX 1660 SUPER 6 GB VRAM)
-- **Uncensored Chat & Tool Router**: `huihui_ai/qwen3-abliterated:4b`
-- **Coding Specialist**: `qwen2.5-coder:3b`
+**Midori** is a local, GPU-powered Jarvis assistant written in **Rust** and
+controlled from your phone through a mobile web app (PWA) over Wi-Fi or
+Tailscale. She talks, she sees photos and your screen, and she runs your PC:
+music, volume, clipboard, files, apps, and terminal commands. Her brain is an
+**abliterated** model running on your own GPU through Ollama. No cloud
+account, no API key, nothing leaves your PC.
 
-Models are stored on `G:\OllamaModels` (`OLLAMA_MODELS=G:\OllamaModels`, `OLLAMA_MAX_LOADED_MODELS=1`).
+- [What she can do](#what-she-can-do)
+- [How it works](#how-it-works)
+- [Models](#models)
+- [Quick start](#quick-start)
+- [Voice talk](#voice-talk)
+- [Eyes: photos and screen](#eyes-photos-and-screen)
+- [PC control and tools](#pc-control-and-tools)
+- [Configuration](#configuration)
+- [Safety model](#safety-model)
+- [Project structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+- [Roadmap](#roadmap)
 
-## Setup
-1. Run `.\setup_ollama.ps1` to install Ollama and pull both models to `G:\OllamaModels`.
+## What she can do
+
+| Sense | What it means | Try saying |
+| --- | --- | --- |
+| 💬 **Chat** | Muse style chat with a live thinking card, streamed thinking, streamed answers, markdown and code blocks | "Explain WebSockets like I am five" |
+| 🎙️ **Voice** | Hands-free conversation: she listens, answers out loud, then the mic reopens by itself | Tap the mic and just talk |
+| 👁️ **Eyes** | Send her a photo, or ask what is on your PC screen; she reads text and errors | "What is on my screen?" |
+| 🎵 **Media** | Play, pause, next, previous, stop through real Windows media keys | "Pause the music" |
+| 🔊 **Volume** | Up, down, mute, or set an approximate percent | "Set volume to 40" |
+| 📋 **Clipboard** | Read your clipboard, or copy text to it with your approval | "Copy my portfolio link" |
+| 🖥️ **PC** | CPU, GPU, RAM and disk stats, screenshots, files, processes, open apps | "Check my GPU stats" |
+| ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
+| 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
+
+## How it works
+
+<p align="center">
+  <img src="docs/architecture.svg" alt="Midori architecture: phone PWA, Rust server, Ollama models, Windows PC tools" width="100%" />
+</p>
+
+One Rust server (`axum` + `tokio`) runs on your PC and serves everything: the
+phone web app, PIN login, the chat WebSocket, screenshots, and history
+(`rusqlite`). The chat model decides when to use a tool. Safe tools run
+instantly; risky ones wait for your approval tap on the phone, with the exact
+command or text shown first.
+
+A single turn looks like this:
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant Phone as Phone PWA
+    participant Midori as Rust server
+    participant Brain as Ollama (GPU)
+    participant PC as Windows PC
+
+    You->>Phone: Talk, type, or send a photo
+    Phone->>Midori: WebSocket message
+    alt Photo attached
+        Midori->>Brain: Vision model looks at it
+        Brain-->>Midori: Vision report
+    end
+    Midori->>Brain: Chat model thinks (streamed live)
+    Brain-->>Phone: Thinking, steps, answer tokens
+    opt Tool needed
+        Brain->>Midori: Tool call
+        alt Risky tool
+            Midori->>Phone: Approval card
+            You->>Phone: Approve
+        end
+        Midori->>PC: Run tool
+        PC-->>Midori: Result
+        Midori->>Brain: Result, final answer
+    end
+    Brain-->>Phone: Answer, spoken out loud
+```
+
+## Models
+
+Tuned for a **GTX 1660 SUPER (6 GB VRAM)**. One model loads at a time
+(`OLLAMA_MAX_LOADED_MODELS=1`), so switching between chat, coder, and vision
+adds a few seconds while the GPU swaps.
+
+| Role | Model | Job | Approx. size |
+| --- | --- | --- | --- |
+| 🧠 Chat and tool router | `huihui_ai/qwen3-abliterated:4b` | Conversation, thinking, deciding which tool to call. Uncensored by design | ~2.5 GB |
+| 🧑‍💻 Coder | `qwen2.5-coder:3b` | Code, scripting, and debugging questions | ~1.9 GB |
+| 👁️ Eyes | `qwen2.5vl:3b` | Photos and screenshots, including reading screen text | ~3.2 GB |
+
+```mermaid
+xychart-beta
+    title "Model size vs 6 GB VRAM (approx. GB)"
+    x-axis ["Chat 4b", "Coder 3b", "Vision 3b", "VRAM limit"]
+    y-axis "GB" 0 --> 7
+    bar [2.5, 1.9, 3.2, 6.0]
+```
+
+Models are stored on `G:\OllamaModels`
+(`OLLAMA_MODELS=G:\OllamaModels`). Every model is swappable in `.env`, see
+[Configuration](#configuration). The chat model stays abliterated unless you
+change it yourself.
+
+## Quick start
+
+1. Run the setup script. It installs Ollama if needed and pulls all three
+   models to `G:\OllamaModels`:
+   ```powershell
+   .\setup_ollama.ps1
+   ```
 2. Copy `.env.example` to `.env` and change `MIDORI_PIN` (default is `4242`).
-3. Build & run Midori:
+3. Build and run Midori:
    ```powershell
    cargo run --release
    ```
-4. Open `http://<YOUR-PC-IP>:8420` on your phone (or `http://localhost:8420` on PC) and tap **Add to Home Screen**.
+4. Open `http://<YOUR-PC-IP>:8420` on your phone (or
+   `http://localhost:8420` on the PC), unlock with your PIN, and tap
+   **Add to Home Screen** to install her like an app.
+
+> First build downloads Rust crates and takes a few minutes. After that she
+> starts in seconds.
 
 ## Chat UI
 
 The phone web app is a Muse style chat: your messages sit in bubbles on the
 right, Midori answers in plain text with her leaf avatar, and while she works
 you see a live thinking card with an elapsed timer, the steps she is taking
-(thinking, running a tool, asking the coder model), her streamed thinking
+(thinking, looking, running a tool, asking the coder), her streamed thinking
 text, and then the answer streaming in token by token. Tap the thinking card
-header to expand or collapse it. Answers render markdown, code blocks and
-screenshots, with Copy and Listen buttons under each reply.
+header to expand or collapse it. Answers render markdown, code blocks,
+photos, and screenshots, with **Copy** and **Listen** buttons under each
+reply. The home screen greets you by time of day and offers one-tap chips:
+talk, PC stats, screen check, screenshot, running apps, pause music.
 
 ## Voice talk
 
@@ -41,7 +157,8 @@ tap it with nothing heard to end the voice conversation. Typing also ends it.
   uses the browser voices, preferring an English female voice. No extra
   downloads, and the abliterated chat model is unchanged.
 - Code blocks are not read out, and very long replies are spoken up to a
-  point, with the rest left in the chat.
+  point, with the rest left in the chat. Approval requests are spoken too,
+  so you hear what she wants to run.
 - **Phone mic catch:** browsers only allow the microphone in a secure
   context, meaning HTTPS or localhost. Over plain `http://<PC-IP>:8420` on
   your phone the mic may be blocked, while spoken replies still work. Fixes:
@@ -49,39 +166,135 @@ tap it with nothing heard to end the voice conversation. Typing also ends it.
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add
   `http://<PC-IP>:8420`, relaunch Chrome, and allow the microphone.
 
-## PC control
-
-Midori can run your PC from chat or voice. Try: "pause the music", "next
-song", "volume up", "set volume to 40", "mute", "what is on my clipboard",
-"copy my portfolio link to the clipboard", "run git status in my project".
-
-- **Instant, no approval:** media play/pause, next, previous, stop; volume
-  up, down, mute, and set to an approximate percent; reading the clipboard.
-  Media and volume use the real Windows media keys, so they work with
-  Spotify, YouTube, VLC, and anything else that listens to those keys.
-- **Needs your approval tap on the phone:** copying text to the clipboard,
-  and running a terminal command. The approval card shows the exact text or
-  command before anything happens. Commands run through `cmd`, time out
-  after 30 seconds by default (max 120), and return their output and exit
-  code to the chat.
-
 ## Eyes: photos and screen
 
 Midori can see. Two ways:
 
 - **Send her a photo.** Tap the photo button in the composer, pick a picture
   from your phone, ask about it or just send. She looks at it with the vision
-  model (`qwen2.5vl:3b`), reads any text in it, and answers. Photos are
-  shrunk to 1280px on the phone first so she stays fast, and they stay in
-  your chat history on your PC.
+  model (`qwen2.5vl:3b`), reads any text in it, and answers in her own voice.
+  Photos are shrunk to 1280px on the phone first so she stays fast, and they
+  stay in your chat history on your PC.
 - **Ask about your screen.** "What is on my screen?", "read that error",
   "which window is open?" She takes a screenshot, looks at it herself, and
   tells you what she sees. The screenshot also appears in the chat. Asking
   for "a screenshot" still just sends you the picture.
 
 The vision model is a separate download, about 3.2 GB. Run
-`setup_ollama.ps1` again to pull it, or `ollama pull qwen2.5vl:3b`. Your
-GPU holds one model at a time, so looking swaps the vision model in and the
-chat model back after, which adds a few seconds. Everything stays local on
-your PC, nothing is uploaded anywhere. Change the model with
-`MIDORI_VISION_MODEL` in `.env` if you want a different one.
+`setup_ollama.ps1` again to pull it, or `ollama pull qwen2.5vl:3b`. If it is
+missing, Midori tells you exactly that instead of guessing what a photo
+shows. Everything stays local: photos are never uploaded anywhere.
+
+## PC control and tools
+
+Midori runs your PC from chat or voice. Tools split into two groups: safe
+ones run instantly, risky ones show an approval card with the exact action
+and wait for your tap.
+
+| Tool | What it does | Approval |
+| --- | --- | --- |
+| `get_system_stats` | CPU, RAM, disks, NVIDIA GPU (VRAM, temperature, use) | Instant |
+| `take_screenshot` | Send a desktop screenshot to your phone | Instant |
+| `look_at_screen` | Screenshot plus vision report of what is on screen | Instant |
+| `media_control` | Play/pause, next, previous, stop (real media keys) | Instant |
+| `volume_control` | Volume up, down, mute, set approximate percent | Instant |
+| `clipboard_read` | Read the text on your clipboard | Instant |
+| `list_dir`, `read_file`, `search_files` | Browse and read files | Instant |
+| `list_processes` | Top running processes | Instant |
+| `ask_coder` | Hand a coding task to the coder model | Instant |
+| `clipboard_write` | Copy text to your clipboard | **Your tap** |
+| `run_command` | Run a `cmd` command, output and exit code returned, 30s default timeout (max 120s) | **Your tap** |
+| `write_file`, `delete_file` | Create or delete a file | **Your tap** |
+| `open_app`, `kill_process` | Open an app or target, kill a process | **Your tap** |
+| `system_power` | Lock, sleep, or shut down the PC | **Your tap** |
+
+Media and volume use the real Windows media keys, so they work with Spotify,
+YouTube, VLC, and anything else that listens to those keys. Commands run
+hidden, with no console window flashing on your screen.
+
+## Configuration
+
+Copy `.env.example` to `.env`. Everything has a working default except the
+PIN, which you should change.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MIDORI_PIN` | `4242` | PIN to unlock Midori from your phone |
+| `MIDORI_HOST` | `0.0.0.0` | Bind address; `0.0.0.0` allows Wi-Fi and Tailscale |
+| `MIDORI_PORT` | `8420` | Port she listens on |
+| `MIDORI_SECRET` | auto-generated | Signs login cookies; blank creates `data/.secret` |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Where Ollama lives |
+| `MIDORI_CHAT_MODEL` | `huihui_ai/qwen3-abliterated:4b` | Chat and tool router |
+| `MIDORI_CODER_MODEL` | `qwen2.5-coder:3b` | Coding specialist |
+| `MIDORI_VISION_MODEL` | `qwen2.5vl:3b` | Her eyes |
+
+## Safety model
+
+- **Local first.** The server, models, history, photos, and screenshots all
+  live on your PC. The only network traffic is between your phone and your
+  PC, plus Ollama on localhost.
+- **PIN gated.** Every page and the chat WebSocket require your PIN session.
+  Change the default PIN before exposing her beyond your own network, and
+  prefer Tailscale over port forwarding.
+- **Approvals for anything risky.** Writing or deleting files, copying to the
+  clipboard, running commands, opening or killing apps, and power actions
+  all wait for your tap, showing the exact action first. She cannot run
+  something behind your back.
+- **Never commit secrets.** `.env`, `data/`, screenshots, and built binaries
+  are gitignored. Keep it that way: your PIN, session secret, and chat
+  database do not belong in a public repo.
+
+## Project structure
+
+```text
+Midori/
+├── setup_ollama.ps1      # Install Ollama, pull chat + coder + vision models
+├── .env.example          # PIN, port, and model settings
+├── docs/
+│   ├── banner.svg        # README banner
+│   └── architecture.svg  # How it works diagram
+├── src/
+│   ├── main.rs           # Entry point
+│   ├── server.rs         # HTTP + WebSocket, chat turns, approvals, vision step
+│   ├── llm.rs            # Ollama client, streaming, coder and vision calls
+│   ├── tools.rs          # PC tools, risk levels, tool schemas
+│   ├── db.rs             # SQLite history and pending approvals
+│   ├── auth.rs           # PIN sessions
+│   └── config.rs         # .env loading and defaults
+└── static/
+    ├── index.html        # Phone web app shell
+    ├── style.css         # Dark green glass UI
+    ├── app.js            # Chat, thinking card, voice, photo sending
+    └── manifest.json     # PWA install metadata
+```
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| Status says Ollama offline | Start Ollama, then check `ollama list` shows all three models |
+| "Vision model is not downloaded yet" | Run `.\setup_ollama.ps1` again, or `ollama pull qwen2.5vl:3b` |
+| Mic does nothing on the phone | Browsers need HTTPS or localhost for the mic; use Tailscale HTTPS or the Chrome insecure-origin flag in [Voice talk](#voice-talk) |
+| She is slow when looking at photos | Normal: the GPU swaps the vision model in and the chat model back. One model at a time on 6 GB |
+| Phone cannot reach her | Same Wi-Fi or Tailscale, PC firewall allows port 8420, server still running |
+| Wrong PIN loop | `MIDORI_PIN` in `.env` is the source of truth; restart after changing it |
+| Build fails on screenshot crates | Build on Windows; the screenshot stack needs Windows libraries |
+
+## Roadmap
+
+- [x] Muse style chat with live thinking and streaming
+- [x] Voice talk: mic in, spoken replies, hands-free loop
+- [x] PC control: media, volume, clipboard, run commands
+- [x] Eyes: photo sending and look at screen
+- [x] Refined glass UI with time-aware greeting
+- [ ] Long term memory across chats
+- [ ] Web search with sources
+- [ ] Reminders and timers she speaks aloud
+- [ ] Multiple saved chats, stop and regenerate
+- [ ] Always on: auto start with Windows, tray icon
+
+---
+
+<p align="center">
+  <i>Midori runs on your GPU, answers to you alone, and keeps your life on your own machine.</i> 🍃
+</p>

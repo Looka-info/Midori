@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-label="Midori architecture diagram">
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#18241d"/>
+      <stop offset="1" stop-color="#101713"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#34d399"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="600" fill="#0b100e"/>
+  <text x="60" y="58" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="800" fill="#ffffff">How Midori works</text>
+  <text x="60" y="90" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#93a69a">One Rust server on your PC. Your phone is just a window into it.</text>
+
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <rect x="60" y="150" width="250" height="300" rx="22" fill="url(#panel)" stroke="#26332c"/>
+    <text x="185" y="196" text-anchor="middle" font-size="21" font-weight="700" fill="#ffffff">Your phone</text>
+    <text x="185" y="226" text-anchor="middle" font-size="15" fill="#93a69a">PWA chat</text>
+    <text x="185" y="272" text-anchor="middle" font-size="15" fill="#b9cdc0">Mic and voice</text>
+    <text x="185" y="302" text-anchor="middle" font-size="15" fill="#b9cdc0">Photo sending</text>
+    <text x="185" y="332" text-anchor="middle" font-size="15" fill="#b9cdc0">Approval taps</text>
+    <text x="185" y="392" text-anchor="middle" font-size="14" fill="#6d8175">Wi-Fi or Tailscale</text>
+
+    <rect x="430" y="130" width="320" height="340" rx="22" fill="url(#panel)" stroke="#34d399" stroke-opacity="0.55"/>
+    <text x="590" y="178" text-anchor="middle" font-size="23" font-weight="800" fill="#8ff0c4">Midori server</text>
+    <text x="590" y="206" text-anchor="middle" font-size="15" fill="#93a69a">Rust, axum, tokio, port 8420</text>
+    <text x="590" y="254" text-anchor="middle" font-size="15" fill="#b9cdc0">PIN login and sessions</text>
+    <text x="590" y="284" text-anchor="middle" font-size="15" fill="#b9cdc0">Live thinking stream</text>
+    <text x="590" y="314" text-anchor="middle" font-size="15" fill="#b9cdc0">Tool router and approvals</text>
+    <text x="590" y="344" text-anchor="middle" font-size="15" fill="#b9cdc0">SQLite chat history</text>
+    <text x="590" y="374" text-anchor="middle" font-size="15" fill="#b9cdc0">Screenshots and photos</text>
+    <text x="590" y="424" text-anchor="middle" font-size="14" fill="#6d8175">Risky actions wait for your tap</text>
+
+    <rect x="870" y="110" width="270" height="150" rx="22" fill="url(#panel)" stroke="#26332c"/>
+    <text x="1005" y="152" text-anchor="middle" font-size="20" font-weight="700" fill="#ffffff">Ollama on GPU</text>
+    <text x="1005" y="184" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Chat: qwen3-abliterated 4b</text>
+    <text x="1005" y="210" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Coder: qwen2.5-coder 3b</text>
+    <text x="1005" y="236" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Eyes: qwen2.5vl 3b</text>
+
+    <rect x="870" y="300" width="270" height="170" rx="22" fill="url(#panel)" stroke="#26332c"/>
+    <text x="1005" y="342" text-anchor="middle" font-size="20" font-weight="700" fill="#ffffff">Your Windows PC</text>
+    <text x="1005" y="374" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Media, volume, clipboard</text>
+    <text x="1005" y="400" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Files, apps, processes</text>
+    <text x="1005" y="426" text-anchor="middle" font-size="14.5" fill="#b9cdc0">Terminal commands</text>
+  </g>
+
+  <g stroke="#34d399" stroke-width="2.5" fill="none" opacity="0.9">
+    <path d="M310 300 H424" marker-end="url(#arrow)"/>
+    <path d="M750 215 H864" marker-end="url(#arrow)"/>
+    <path d="M750 385 H864" marker-end="url(#arrow)"/>
+  </g>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13.5" fill="#6d8175">
+    <text x="367" y="286" text-anchor="middle">WebSocket</text>
+    <text x="807" y="201" text-anchor="middle">localhost</text>
+    <text x="807" y="371" text-anchor="middle">tools</text>
+  </g>
+  <text x="60" y="545" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#93a69a">No cloud account. No API key. Your chats, photos, and voice never leave your PC.</text>
+</svg>

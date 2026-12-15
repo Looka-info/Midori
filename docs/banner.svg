@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="Midori, your local AI assistant">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b100e"/>
+      <stop offset="0.55" stop-color="#0e1a14"/>
+      <stop offset="1" stop-color="#10241a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#34d399" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.65" stop-color="#8ff0c4"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="340" fill="url(#bg)"/>
+  <ellipse cx="250" cy="60" rx="420" ry="220" fill="url(#glow)"/>
+  <ellipse cx="1080" cy="330" rx="380" ry="200" fill="url(#glow)" opacity="0.6"/>
+  <g transform="translate(92,72)">
+    <circle cx="98" cy="98" r="96" fill="#34d399" fill-opacity="0.07" stroke="#34d399" stroke-opacity="0.35"/>
+    <circle cx="98" cy="98" r="78" fill="#34d399" fill-opacity="0.08" stroke="#34d399" stroke-opacity="0.45"/>
+    <g transform="translate(34,30) scale(5.3)" fill="none">
+      <path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="#34d399" fill-opacity="0.28"/>
+      <path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="#34d399" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <text x="360" y="138" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="86" font-weight="800" letter-spacing="-2" fill="url(#title)">Midori</text>
+  <text x="364" y="182" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="27" fill="#b9cdc0">Your local Jarvis. Voice, eyes, and PC control,</text>
+  <text x="364" y="216" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="27" fill="#b9cdc0">running on your own GPU. Nothing leaves your PC.</text>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="600">
+    <g><rect x="364" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="423" y="269" text-anchor="middle" fill="#8ff0c4">Rust</text></g>
+    <g><rect x="494" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="553" y="269" text-anchor="middle" fill="#8ff0c4">Ollama</text></g>
+    <g><rect x="624" y="244" width="150" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="699" y="269" text-anchor="middle" fill="#8ff0c4">Abliterated</text></g>
+    <g><rect x="786" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="845" y="269" text-anchor="middle" fill="#8ff0c4">Voice</text></g>
+    <g><rect x="916" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="975" y="269" text-anchor="middle" fill="#8ff0c4">Vision</text></g>
+  </g>
+</svg>
