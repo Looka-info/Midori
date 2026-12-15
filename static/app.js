@@ -9,6 +9,10 @@ const chatColumn = document.getElementById("chat-column");
 const chatForm = document.getElementById("chat-form");
 const msgInput = document.getElementById("msg-input");
 const sendBtn = document.getElementById("send-btn");
+const micBtn = document.getElementById("mic-btn");
+const voiceBtn = document.getElementById("voice-btn");
+const composerHint = document.getElementById("composer-hint");
+const DEFAULT_HINT = composerHint.textContent;
 
 let ws = null;
 let loggingOut = false;
@@ -47,12 +51,18 @@ loginForm.addEventListener("submit", async (e) => {
 
 document.getElementById("logout-btn").addEventListener("click", async () => {
   loggingOut = true;
+  voiceSession = false;
+  stopSpeaking();
+  recognition?.abort();
   await fetch("/api/logout", { method: "POST" });
   if (ws) ws.close();
   location.reload();
 });
 
 document.getElementById("clear-btn").addEventListener("click", async () => {
+  voiceSession = false;
+  stopSpeaking();
+  recognition?.abort();
   await fetch("/api/clear", { method: "POST" });
   endLive("Cleared");
   chatColumn.innerHTML = "";
@@ -100,8 +110,9 @@ function showEmptyState() {
   el.innerHTML = `
     <div class="avatar large">${LEAF_SVG}</div>
     <h2>Hi Umer, I am Midori</h2>
-    <p>Ask me anything, or let me check your PC for you.</p>
+    <p>Talk to me, ask me anything, or let me check your PC for you.</p>
     <div class="suggestions">
+      <button class="chip" data-action="talk">Talk to Midori</button>
       <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
       <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot my PC</button>
       <button class="chip" data-prompt="List top running processes">Running apps</button>
@@ -109,7 +120,12 @@ function showEmptyState() {
     </div>`;
   chatColumn.appendChild(el);
   for (const chip of el.querySelectorAll(".chip")) {
-    chip.addEventListener("click", () => sendPrompt(chip.dataset.prompt));
+    chip.addEventListener("click", () => {
+      if (chip.dataset.action === "talk") {
+        voiceSession = true;
+        startListening(false);
+      } else sendPrompt(chip.dataset.prompt);
+    });
   }
 }
 
@@ -141,12 +157,15 @@ function connectWs() {
     } else if (data.type === "approval_required") {
       endLive("Waiting for your approval");
       appendApprovalCard(data);
+      speak(`Approval needed. ${data.summary}`);
     } else if (data.type === "action_result") {
       endLive("Done");
       appendMessage("assistant", data.result, "system", null);
+      speakReply(data.result);
     } else if (data.type === "error") {
       endLive("Stopped");
       appendMessage("assistant", data.text, "error", null);
+      speakReply(data.text);
     }
   };
 
@@ -268,6 +287,7 @@ function appendAnswerDelta(text) {
 function finishLiveMessage(data) {
   if (!live) {
     appendMessage(data.role, data.content, data.model, data.image_url);
+    speakReply(data.content);
     return;
   }
   const turn = live;
@@ -295,6 +315,7 @@ function finishLiveMessage(data) {
   addMeta(turn.meta, data.model, data.content || turn.answerRaw);
   live = null;
   scrollToBottom();
+  speakReply(data.content || turn.answerRaw);
 }
 
 function endLive(label) {
@@ -369,6 +390,12 @@ function addMeta(meta, model, text) {
       } catch { btn.textContent = "Copy failed"; }
     };
     meta.appendChild(btn);
+    const listenBtn = document.createElement("button");
+    listenBtn.type = "button";
+    listenBtn.className = "copy-btn";
+    listenBtn.textContent = "Listen";
+    listenBtn.onclick = () => speak(text, { force: true });
+    meta.appendChild(listenBtn);
   }
 }
 
@@ -448,6 +475,200 @@ function inline(s) {
     .replace(/(^|\W)\*([^*\n]+)\*/g, "$1<em>$2</em>");
 }
 
+/* ---------- Voice talk ---------- */
+/* Mic in: browser speech recognition. Voice out: browser speech synthesis.
+   No extra downloads, and the abliterated chat model is untouched.
+   Browsers only allow the mic in a secure context (HTTPS or localhost),
+   so on a phone over plain LAN http the mic may be blocked. See README. */
+
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+let voiceReplies = localStorage.getItem("midori-voice-replies") !== "off";
+let recognition = null;
+let listening = false;
+let voiceSession = false; // true while a hands-free voice conversation is open
+let heardFinal = "";
+let cancelListen = false;
+let chosenVoice = null;
+
+function updateVoiceBtn() {
+  voiceBtn.textContent = voiceReplies ? "Voice on" : "Voice off";
+  voiceBtn.classList.toggle("active", voiceReplies);
+  voiceBtn.setAttribute("aria-pressed", String(voiceReplies));
+}
+
+voiceBtn.addEventListener("click", () => {
+  voiceReplies = !voiceReplies;
+  localStorage.setItem("midori-voice-replies", voiceReplies ? "on" : "off");
+  updateVoiceBtn();
+  if (voiceReplies) speak("Hi Umer, voice is on.", { force: true });
+  else { voiceSession = false; stopSpeaking(); }
+});
+
+function pickVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const preferred = ["aria", "jenny", "zira", "samantha", "google uk english female", "female", "zira"];
+  chosenVoice =
+    voices.find((v) => v.lang.toLowerCase().startsWith("en") &&
+      preferred.some((name) => v.name.toLowerCase().includes(name))) ||
+    voices.find((v) => v.lang.toLowerCase() === "en-us") ||
+    voices.find((v) => v.lang.toLowerCase().startsWith("en")) ||
+    voices[0];
+  return chosenVoice;
+}
+if ("speechSynthesis" in window) {
+  pickVoice();
+  speechSynthesis.onvoiceschanged = pickVoice;
+}
+
+function speakableText(text) {
+  let clean = String(text || "")
+    .replace(/```[\s\S]*?(?:```|$)/g, " Code block omitted. ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_#>`|]/g, "")
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length > 1200) clean = clean.slice(0, 1200) + ". The rest is in the chat.";
+  return clean;
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+function speak(text, { force = false, onDone = null } = {}) {
+  const clean = speakableText(text);
+  if (!clean || (!voiceReplies && !force) || !("speechSynthesis" in window)) {
+    if (onDone) onDone();
+    return;
+  }
+  stopSpeaking();
+  const chunks = clean.match(/[^.!?]+[.!?]+|\S[^.!?]*$/g) || [clean];
+  const pieces = [];
+  for (const chunk of chunks) {
+    let rest = chunk.trim();
+    while (rest.length > 180) {
+      const cut = rest.lastIndexOf(" ", 180);
+      pieces.push(rest.slice(0, cut > 60 ? cut : 180));
+      rest = rest.slice(cut > 60 ? cut + 1 : 180);
+    }
+    if (rest) pieces.push(rest);
+  }
+  let index = 0;
+  const keepAlive = setInterval(() => {
+    if (speechSynthesis.speaking) speechSynthesis.resume();
+    else clearInterval(keepAlive);
+  }, 10000);
+  const next = () => {
+    if (index >= pieces.length) {
+      clearInterval(keepAlive);
+      if (onDone) onDone();
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(pieces[index++]);
+    utter.voice = chosenVoice || pickVoice();
+    utter.lang = utter.voice?.lang || "en-US";
+    utter.rate = 1.02;
+    utter.pitch = 1.05;
+    utter.onend = next;
+    utter.onerror = next;
+    speechSynthesis.speak(utter);
+  };
+  next();
+}
+
+/* Speak a reply, then reopen the mic if this is a hands-free conversation. */
+function speakReply(text) {
+  const reopen = () => {
+    if (voiceSession && !live && !listening && document.visibilityState === "visible") {
+      setTimeout(() => startListening(true), 400);
+    }
+  };
+  if (voiceReplies) speak(text, { onDone: reopen });
+  else reopen();
+}
+
+function setListeningUi(on) {
+  listening = on;
+  micBtn.classList.toggle("listening", on);
+  micBtn.setAttribute("aria-pressed", String(on));
+  micBtn.setAttribute("aria-label", on ? "Stop listening and send" : "Talk to Midori");
+  composerHint.textContent = on
+    ? "Listening... speak now. Tap the mic to send."
+    : DEFAULT_HINT;
+  msgInput.placeholder = on ? "Listening..." : "Message Midori...";
+}
+
+function startListening(auto = false) {
+  if (listening) return;
+  if (!SpeechRecognitionCtor) {
+    voiceSession = false;
+    appendMessage("assistant",
+      "This browser cannot hear you. Voice input needs Chrome or Edge. You can still type, and I can still speak my replies.",
+      "system", null);
+    return;
+  }
+  stopSpeaking();
+  heardFinal = "";
+  cancelListen = false;
+  recognition = new SpeechRecognitionCtor();
+  recognition.lang = "en-US";
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onresult = (event) => {
+    let interim = "";
+    for (const result of event.results) {
+      if (result.isFinal) heardFinal += result[0].transcript;
+      else interim += result[0].transcript;
+    }
+    msgInput.value = (heardFinal + interim).trim();
+    syncComposer();
+  };
+  recognition.onerror = (event) => {
+    if (event.error === "no-speech" || event.error === "aborted") {
+      if (auto) voiceSession = false;
+      return;
+    }
+    voiceSession = false;
+    const secureHint = window.isSecureContext
+      ? "Check the microphone permission for this page, then tap the mic again."
+      : "Browsers block the mic on plain http pages. Open me through Tailscale HTTPS, on localhost, or allow this address in Chrome flags. See the README voice section.";
+    appendMessage("assistant", `I could not hear you (${event.error}). ${secureHint}`, "system", null);
+  };
+  recognition.onend = () => {
+    setListeningUi(false);
+    const heard = (heardFinal || msgInput.value).trim();
+    msgInput.value = "";
+    syncComposer();
+    if (!cancelListen && heard) sendPrompt(heard, true);
+    else if (!heard) voiceSession = false;
+  };
+  try {
+    recognition.start();
+    setListeningUi(true);
+  } catch {
+    setListeningUi(false);
+  }
+}
+
+micBtn.addEventListener("click", () => {
+  if (listening) {
+    heardFinal = msgInput.value.trim();
+    if (!heardFinal) { cancelListen = true; voiceSession = false; }
+    recognition?.stop();
+  } else {
+    voiceSession = true;
+    startListening(false);
+  }
+});
+
+updateVoiceBtn();
+
 /* ---------- Composer ---------- */
 
 function nearBottom() {
@@ -457,9 +678,11 @@ function scrollToBottom(force = false) {
   if (force || nearBottom()) chatLog.scrollTop = chatLog.scrollHeight;
 }
 
-function sendPrompt(text) {
+function sendPrompt(text, fromVoice = false) {
   const trimmed = text.trim();
   if (!trimmed) return;
+  if (!fromVoice) voiceSession = false;
+  stopSpeaking();
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     appendMessage("assistant", "Still connecting to your PC. Try again in a second.", "system", null);
     return;

@@ -25,4 +25,26 @@ you see a live thinking card with an elapsed timer, the steps she is taking
 (thinking, running a tool, asking the coder model), her streamed thinking
 text, and then the answer streaming in token by token. Tap the thinking card
 header to expand or collapse it. Answers render markdown, code blocks and
-screenshots, with a Copy button under each reply.
+screenshots, with Copy and Listen buttons under each reply.
+
+## Voice talk
+
+Tap the **mic** in the composer (or **Talk to Midori** on the home screen)
+and speak. Your words appear live in the composer and send when you pause.
+Midori speaks her reply out loud, then the mic reopens by itself, so you can
+keep talking hands free. Tap the mic while it is listening to send early, or
+tap it with nothing heard to end the voice conversation. Typing also ends it.
+
+- **Voice on / Voice off** in the top bar toggles spoken replies. The choice
+  is remembered on that device. **Listen** under any reply replays it.
+- Hearing uses the browser speech recognition (Chrome or Edge), speaking
+  uses the browser voices, preferring an English female voice. No extra
+  downloads, and the abliterated chat model is unchanged.
+- Code blocks are not read out, and very long replies are spoken up to a
+  point, with the rest left in the chat.
+- **Phone mic catch:** browsers only allow the microphone in a secure
+  context, meaning HTTPS or localhost. Over plain `http://<PC-IP>:8420` on
+  your phone the mic may be blocked, while spoken replies still work. Fixes:
+  open Midori through Tailscale HTTPS, or in Android Chrome open
+  `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add
+  `http://<PC-IP>:8420`, relaunch Chrome, and allow the microphone.
