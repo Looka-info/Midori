@@ -112,10 +112,12 @@ function showEmptyState() {
   const el = document.createElement("div");
   el.id = "empty-state";
   el.className = "empty-state";
+  const hour = new Date().getHours();
+  const greeting = hour < 5 ? "Still up, Umer?" : hour < 12 ? "Good morning, Umer" : hour < 17 ? "Good afternoon, Umer" : hour < 21 ? "Good evening, Umer" : "Good night, Umer";
   el.innerHTML = `
     <div class="avatar large">${LEAF_SVG}</div>
-    <h2>Hi Umer, I am Midori</h2>
-    <p>Talk to me, ask me anything, or let me check your PC for you.</p>
+    <h2>${greeting}</h2>
+    <p>I am Midori, running on your own GPU. Talk to me, send me a photo, or let me run your PC for you.</p>
     <div class="suggestions">
       <button class="chip" data-action="talk">Talk to Midori</button>
       <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
