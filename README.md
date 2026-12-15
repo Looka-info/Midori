@@ -12,18 +12,25 @@
 
 **Midori** is a local, GPU-powered Jarvis assistant written in **Rust** and
 controlled from your phone through a mobile web app (PWA) over Wi-Fi or
-Tailscale. She talks, she sees photos and your screen, and she runs your PC:
-music, volume, clipboard, files, apps, and terminal commands. Her brain is an
+Tailscale. She talks, she sees photos and your screen, remembers you across
+chats, searches the web with sources, speaks reminders aloud, and runs your
+PC: music, volume, clipboard, files, apps, and terminal commands. She lives
+in your Windows tray and can start with Windows. Her brain is an
 **abliterated** model running on your own GPU through Ollama. No cloud
-account, no API key, nothing leaves your PC.
+account and no API key; only web searches leave your PC, when you ask for one.
 
 - [What she can do](#what-she-can-do)
 - [How it works](#how-it-works)
 - [Models](#models)
 - [Quick start](#quick-start)
+- [Chat UI](#chat-ui)
+- [Memory, web search, and reminders](#memory-web-search-and-reminders)
 - [Voice talk](#voice-talk)
 - [Eyes: photos and screen](#eyes-photos-and-screen)
+- [Security mode](#security-mode-decepticon-style)
+- [Computer use](#computer-use-skydive-style)
 - [PC control and tools](#pc-control-and-tools)
+- [Always on: tray and auto start](#always-on-tray-and-auto-start)
 - [Configuration](#configuration)
 - [Safety model](#safety-model)
 - [Project structure](#project-structure)
@@ -35,6 +42,11 @@ account, no API key, nothing leaves your PC.
 | Sense | What it means | Try saying |
 | --- | --- | --- |
 | 💬 **Chat** | Muse style chat with a live thinking card, streamed thinking, streamed answers, markdown and code blocks | "Explain WebSockets like I am five" |
+| 🗂️ **Saved chats** | Multiple chats with auto titles, switch, delete, stop a reply mid stream, regenerate the last answer | Tap **Chats**, or **+ New** |
+| 🧠 **Memory** | Long term facts and preferences kept across every chat and restart, forget on command | "Remember my portfolio is mumer.info" |
+| 🌐 **Web search** | Live DuckDuckGo results with titles, snippets, and source URLs she cites | "Search today's biggest AI news" |
+| ⏰ **Reminders** | Timers and reminders stored in SQLite, announced in chat and spoken aloud when due | "Remind me in 20 minutes to stretch" |
+| 🍃 **Always on** | Windows tray icon with Open, Start with Windows, and Quit | Right click the tray icon |
 | 🎙️ **Voice** | Hands-free conversation: she listens, answers out loud, then the mic reopens by itself | Tap the mic and just talk |
 | 👁️ **Eyes** | Send her a photo, or ask what is on your PC screen; she reads text and errors | "What is on my screen?" |
 | 🎵 **Media** | Play, pause, next, previous, stop through real Windows media keys | "Pause the music" |
@@ -53,10 +65,12 @@ account, no API key, nothing leaves your PC.
 </p>
 
 One Rust server (`axum` + `tokio`) runs on your PC and serves everything: the
-phone web app, PIN login, the chat WebSocket, screenshots, and history
-(`rusqlite`). The chat model decides when to use a tool. Safe tools run
-instantly; risky ones wait for your approval tap on the phone, with the exact
-command or text shown first.
+phone web app, PIN login, the chat WebSocket, screenshots, saved chats, long
+term memories, and reminders (`rusqlite`, WAL mode). A background ticker
+checks every 2 seconds for due reminders and broadcasts them to connected
+clients, while the main thread runs the Windows tray icon. The chat model
+decides when to use a tool. Safe tools run instantly; risky ones wait for
+your approval tap on the phone, with the exact command or text shown first.
 
 A single turn looks like this:
 
@@ -131,7 +145,10 @@ change it yourself.
    **Add to Home Screen** to install her like an app.
 
 > First build downloads Rust crates and takes a few minutes. After that she
-> starts in seconds.
+> starts in seconds, and her tray icon appears near the Windows clock. Right
+> click it for **Open Midori**, **Start with Windows**, and **Quit**. For auto
+> start, enable it from the built `target\release\midori.exe` so Windows
+> points at the release binary.
 
 ## Chat UI
 
@@ -142,8 +159,34 @@ you see a live thinking card with an elapsed timer, the steps she is taking
 text, and then the answer streaming in token by token. Tap the thinking card
 header to expand or collapse it. Answers render markdown, code blocks,
 photos, and screenshots, with **Copy** and **Listen** buttons under each
-reply. The home screen greets you by time of day and offers one-tap chips:
-talk, PC stats, screen check, screenshot, running apps, pause music.
+reply, plus **Regenerate** to redo the last answer. While she is generating,
+the square **Stop** button in the composer cancels the turn. **Chats** in the
+top bar opens your saved chats: each one keeps its own history, gets an auto
+title from your first message, and can be switched to or deleted. **+ New**
+starts a fresh chat, and **Clear** wipes only the current chat, never your
+long term memory. The home screen greets you by time of day and offers
+one-tap chips: talk, PC stats, screen check, use my PC, screenshot, running
+apps, pause music.
+
+## Memory, web search, and reminders
+
+- **Long term memory.** Tell her "remember ..." or share a preference, goal,
+  or detail worth keeping, and she saves it with `remember_fact`. Saved
+  memories are loaded into every chat, so a brand new conversation still
+  knows you. Say "forget ..." and she removes the matching memory with
+  `forget_fact`. Memories live in the same local SQLite database as your
+  chats; clearing a chat does not erase them.
+- **Web search with sources.** Ask about current events or anything she is
+  unsure of and she searches DuckDuckGo (`web_search`), then answers with
+  the source URLs cited as links. This is the one feature that talks to the
+  internet: the search query goes to DuckDuckGo, nothing else does. No API
+  key needed.
+- **Reminders and timers.** "Remind me in 20 minutes", "set a timer for 90
+  seconds", or give her a date and time. Reminders are stored in SQLite, so
+  they survive restarts. When one comes due, it lands in the chat and she
+  speaks it aloud, even if voice replies are toggled off, as long as the app
+  is open and connected. Ask "what reminders do I have?" to list them, or
+  "cancel reminder 3" to drop one.
 
 ## Voice talk
 
@@ -261,6 +304,9 @@ and wait for your tap.
 | `list_dir`, `read_file`, `search_files` | Browse and read files | Instant |
 | `list_processes` | Top running processes | Instant |
 | `ask_coder` | Hand a coding task to the coder model | Instant |
+| `remember_fact`, `forget_fact` | Save or remove a long term memory kept across chats | Instant |
+| `web_search` | DuckDuckGo search with titles, snippets, and source URLs | Instant |
+| `set_reminder`, `list_reminders`, `cancel_reminder` | Timers and reminders she speaks aloud when due | Instant |
 | `security_scan` | Authorized checks on one host: DNS, ports, headers, exposed files | **Your tap** |
 | `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps | **Your tap** |
 | `clipboard_write` | Copy text to your clipboard | **Your tap** |
@@ -272,6 +318,23 @@ and wait for your tap.
 Media and volume use the real Windows media keys, so they work with Spotify,
 YouTube, VLC, and anything else that listens to those keys. Commands run
 hidden, with no console window flashing on your screen.
+
+## Always on: tray and auto start
+
+Midori lives in the Windows system tray. Right click her icon for:
+
+- **Open Midori**: opens `http://127.0.0.1:8420` in your browser (your
+  configured port).
+- **Start with Windows**: a checkbox that adds or removes her from the
+  current user's Windows Run registry key
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), pointing at the
+  executable you launched. No admin rights needed. Enable it from the
+  release binary (`target\release\midori.exe`) so the path stays valid.
+- **Quit**: stops Midori completely.
+
+The server and reminder ticker run on a background thread, so she keeps
+serving your phone and firing reminders while the tray icon sits quietly by
+the clock.
 
 ## Configuration
 
@@ -291,9 +354,10 @@ PIN, which you should change.
 
 ## Safety model
 
-- **Local first.** The server, models, history, photos, and screenshots all
-  live on your PC. The only network traffic is between your phone and your
-  PC, plus Ollama on localhost.
+- **Local first.** The server, models, chats, memories, reminders, photos,
+  and screenshots all live on your PC. Network traffic is your phone to your
+  PC, Ollama on localhost, and DuckDuckGo only when a web search runs. The
+  search query is the only thing sent out.
 - **PIN gated.** Every page and the chat WebSocket require your PIN session.
   Change the default PIN before exposing her beyond your own network, and
   prefer Tailscale over port forwarding.
@@ -315,17 +379,18 @@ Midori/
 │   ├── banner.svg        # README banner
 │   └── architecture.svg  # How it works diagram
 ├── src/
-│   ├── main.rs           # Entry point
-│   ├── server.rs         # HTTP + WebSocket, chat turns, approvals, vision step
+│   ├── main.rs           # Entry point, server thread, reminder ticker
+│   ├── tray.rs           # Windows tray icon, auto start toggle, Quit
+│   ├── server.rs         # HTTP + WebSocket, chats, memories, reminders, approvals
 │   ├── llm.rs            # Ollama client, streaming, coder and vision calls
-│   ├── tools.rs          # PC tools, risk levels, tool schemas
-│   ├── db.rs             # SQLite history and pending approvals
+│   ├── tools.rs          # PC tools, web search, risk levels, tool schemas
+│   ├── db.rs             # SQLite chats, messages, memories, reminders, approvals
 │   ├── auth.rs           # PIN sessions
 │   └── config.rs         # .env loading and defaults
 └── static/
     ├── index.html        # Phone web app shell
-    ├── style.css         # Dark green glass UI
-    ├── app.js            # Chat, thinking card, voice, photo sending
+    ├── style.css         # Operator console UI, green chat and red security
+    ├── app.js            # Chats, thinking card, stop, regenerate, voice, photos
     └── manifest.json     # PWA install metadata
 ```
 
@@ -340,6 +405,9 @@ Midori/
 | Phone cannot reach her | Same Wi-Fi or Tailscale, PC firewall allows port 8420, server still running |
 | Wrong PIN loop | `MIDORI_PIN` in `.env` is the source of truth; restart after changing it |
 | Build fails on screenshot crates | Build on Windows; the screenshot stack needs Windows libraries |
+| Reminder never spoke | Keep the app open and connected when it comes due; due reminders broadcast to connected clients only |
+| Auto start opens the wrong build | Turn **Start with Windows** off and on again from `target\release\midori.exe` |
+| Web search returns nothing | Check the PC internet connection; search uses DuckDuckGo HTML, no API key |
 
 ## Roadmap
 
@@ -350,11 +418,11 @@ Midori/
 - [x] Refined glass UI with time-aware greeting
 - [x] Computer use: Skydive style look, click, type loop
 - [x] Security mode: Decepticon style console, authorized scans, model verdict
-- [ ] Long term memory across chats
-- [ ] Web search with sources
-- [ ] Reminders and timers she speaks aloud
-- [ ] Multiple saved chats, stop and regenerate
-- [ ] Always on: auto start with Windows, tray icon
+- [x] Long term memory across chats
+- [x] Web search with sources
+- [x] Reminders and timers she speaks aloud
+- [x] Multiple saved chats, stop and regenerate
+- [x] Always on: auto start with Windows, tray icon
 
 ---
 
