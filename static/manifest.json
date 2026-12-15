@@ -1,0 +1,9 @@
+{
+  "name": "Midori AI",
+  "short_name": "Midori",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d12",
+  "theme_color": "#10b981",
+  "description": "Local GPU Jarvis PC Assistant"
+}

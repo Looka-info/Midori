@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0d12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/style.css" />
+  <title>Midori</title>
+</head>
+<body>
+  <div id="login-screen" class="screen hidden">
+    <div class="login-card">
+      <div class="logo-dot"></div>
+      <h1>MIDORI</h1>
+      <p class="subtitle">Local GPU Assistant</p>
+      <form id="login-form">
+        <input id="pin-input" type="password" inputmode="numeric" placeholder="Enter PIN" autocomplete="current-password" required />
+        <button type="submit" class="btn-primary">Unlock</button>
+      </form>
+      <p id="login-error" class="error-text"></p>
+    </div>
+  </div>
+
+  <div id="app-screen" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-dot small"></span>
+        <span class="brand-name">MIDORI</span>
+      </div>
+      <div class="topbar-right">
+        <span id="status-pill" class="pill offline">Checking...</span>
+        <button id="clear-btn" class="icon-btn" title="Clear chat">Clear</button>
+        <button id="logout-btn" class="icon-btn" title="Lock">Lock</button>
+      </div>
+    </header>
+
+    <div class="quick-bar">
+      <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC Stats</button>
+      <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot</button>
+      <button class="chip" data-prompt="List top running processes">Running Apps</button>
+    </div>
+
+    <main id="chat-log" class="chat-log"></main>
+
+    <div id="typing-bar" class="typing-bar hidden"></div>
+
+    <form id="chat-form" class="composer">
+      <textarea id="msg-input" rows="1" placeholder="Message Midori..."></textarea>
+      <button type="submit" id="send-btn" class="btn-send">Send</button>
+    </form>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
