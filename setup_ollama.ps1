@@ -28,5 +28,8 @@ Write-Host "Pulling uncensored chat/tool model (huihui_ai/qwen3-abliterated:4b).
 Write-Host "Pulling coding specialist model (qwen2.5-coder:3b)..." -ForegroundColor Green
 & $ollamaExe pull qwen2.5-coder:3b
 
+Write-Host "Pulling vision model, her eyes (qwen2.5vl:3b)..." -ForegroundColor Green
+& $ollamaExe pull qwen2.5vl:3b
+
 Write-Host "Done! Installed models:" -ForegroundColor Cyan
 & $ollamaExe list

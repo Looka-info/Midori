@@ -25,6 +25,7 @@ pub fn risk_level(tool_name: &str) -> RiskLevel {
     match tool_name {
         "get_system_stats"
         | "take_screenshot"
+        | "look_at_screen"
         | "list_dir"
         | "read_file"
         | "search_files"
@@ -86,8 +87,22 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "take_screenshot",
-                "description": "Capture a screenshot of the Windows PC desktop and send it to the user's phone.",
+                "description": "Capture a screenshot of the Windows PC desktop and send the picture to the user's phone. Use only when they want the picture itself; to understand the screen yourself, use look_at_screen.",
                 "parameters": { "type": "object", "properties": {}, "required": [] }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "look_at_screen",
+                "description": "Look at the Windows PC screen with your eyes (vision model) and report what is on it: open apps, windows, text, errors. Use when the user asks what is on their screen, to read something on screen, or to explain a visible error or window.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string", "description": "What to look for or answer about the screen" }
+                    },
+                    "required": []
+                }
             }
         },
         {
@@ -310,6 +325,8 @@ pub fn execute_tool(tool_name: &str, args: &Value, screenshots_dir: &Path) -> Re
             image_url: None,
         }),
         "take_screenshot" => take_screenshot(screenshots_dir),
+        // Handled in server.rs, which owns the Ollama client.
+        "look_at_screen" => Err("look_at_screen is handled by the server".to_string()),
         "list_dir" => {
             let path = args
                 .get("path")
@@ -887,6 +904,7 @@ mod tests {
     fn test_risk_levels() {
         assert_eq!(risk_level("get_system_stats"), RiskLevel::Safe);
         assert_eq!(risk_level("take_screenshot"), RiskLevel::Safe);
+        assert_eq!(risk_level("look_at_screen"), RiskLevel::Safe);
         assert_eq!(risk_level("read_file"), RiskLevel::Safe);
         assert_eq!(risk_level("write_file"), RiskLevel::Risky);
         assert_eq!(risk_level("delete_file"), RiskLevel::Risky);

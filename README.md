@@ -64,3 +64,24 @@ song", "volume up", "set volume to 40", "mute", "what is on my clipboard",
   command before anything happens. Commands run through `cmd`, time out
   after 30 seconds by default (max 120), and return their output and exit
   code to the chat.
+
+## Eyes: photos and screen
+
+Midori can see. Two ways:
+
+- **Send her a photo.** Tap the photo button in the composer, pick a picture
+  from your phone, ask about it or just send. She looks at it with the vision
+  model (`qwen2.5vl:3b`), reads any text in it, and answers. Photos are
+  shrunk to 1280px on the phone first so she stays fast, and they stay in
+  your chat history on your PC.
+- **Ask about your screen.** "What is on my screen?", "read that error",
+  "which window is open?" She takes a screenshot, looks at it herself, and
+  tells you what she sees. The screenshot also appears in the chat. Asking
+  for "a screenshot" still just sends you the picture.
+
+The vision model is a separate download, about 3.2 GB. Run
+`setup_ollama.ps1` again to pull it, or `ollama pull qwen2.5vl:3b`. Your
+GPU holds one model at a time, so looking swaps the vision model in and the
+chat model back after, which adds a few seconds. Everything stays local on
+your PC, nothing is uploaded anywhere. Change the model with
+`MIDORI_VISION_MODEL` in `.env` if you want a different one.

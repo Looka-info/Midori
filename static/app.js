@@ -10,6 +10,11 @@ const chatForm = document.getElementById("chat-form");
 const msgInput = document.getElementById("msg-input");
 const sendBtn = document.getElementById("send-btn");
 const micBtn = document.getElementById("mic-btn");
+const photoBtn = document.getElementById("photo-btn");
+const photoInput = document.getElementById("photo-input");
+const photoPreview = document.getElementById("photo-preview");
+const photoPreviewImg = document.getElementById("photo-preview-img");
+let pendingPhoto = null; // { b64, dataUrl } waiting to send
 const voiceBtn = document.getElementById("voice-btn");
 const composerHint = document.getElementById("composer-hint");
 const DEFAULT_HINT = composerHint.textContent;
@@ -114,6 +119,7 @@ function showEmptyState() {
     <div class="suggestions">
       <button class="chip" data-action="talk">Talk to Midori</button>
       <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
+      <button class="chip" data-prompt="What is on my PC screen right now?">What is on my screen?</button>
       <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot my PC</button>
       <button class="chip" data-prompt="List top running processes">Running apps</button>
       <button class="chip" data-prompt="Pause or play my music">Pause music</button>
@@ -250,7 +256,7 @@ function addStep(text, stage) {
   }
   const step = document.createElement("div");
   step.className = "step active";
-  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : "✦";
+  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : stage === "vision" ? "◉" : "✦";
   step.innerHTML = `<span class="step-icon">${icon}</span><span></span>`;
   step.lastElementChild.textContent = text;
   live.steps.appendChild(step);
@@ -339,6 +345,7 @@ function appendMessage(role, content, model, imageUrl) {
     const bubble = document.createElement("div");
     bubble.className = "user-bubble";
     bubble.textContent = content || "";
+    if (imageUrl) bubble.appendChild(makeImage(imageUrl));
     div.appendChild(bubble);
     chatColumn.appendChild(div);
   } else {
@@ -363,7 +370,7 @@ function appendMessage(role, content, model, imageUrl) {
 function makeImage(url) {
   const img = document.createElement("img");
   img.src = url;
-  img.alt = "PC Screenshot";
+  img.alt = "Image";
   img.className = "msg-img";
   img.onclick = () => window.open(url, "_blank");
   return img;
@@ -681,21 +688,63 @@ function scrollToBottom(force = false) {
 
 function sendPrompt(text, fromVoice = false) {
   const trimmed = text.trim();
-  if (!trimmed) return;
+  if (!trimmed && !pendingPhoto) return;
   if (!fromVoice) voiceSession = false;
   stopSpeaking();
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     appendMessage("assistant", "Still connecting to your PC. Try again in a second.", "system", null);
     return;
   }
-  appendMessage("user", trimmed, null, null);
+  const photo = pendingPhoto;
+  clearPendingPhoto();
+  appendMessage("user", trimmed || "What is in this photo?", null, photo ? photo.dataUrl : null);
   startLiveTurn();
-  addStep("Midori is thinking", "thinking");
-  ws.send(JSON.stringify({ type: "chat", text: trimmed }));
+  addStep(photo ? "Looking at your photo" : "Midori is thinking", photo ? "vision" : "thinking");
+  ws.send(JSON.stringify({ type: "chat", text: trimmed, image: photo ? photo.b64 : null }));
 }
 
+/* ---------- Photo sending (her eyes) ---------- */
+
+function clearPendingPhoto() {
+  pendingPhoto = null;
+  photoPreview.classList.add("hidden");
+  photoPreviewImg.removeAttribute("src");
+  photoInput.value = "";
+  syncComposer();
+}
+
+photoBtn.addEventListener("click", () => photoInput.click());
+document.getElementById("photo-remove").addEventListener("click", clearPendingPhoto);
+
+photoInput.addEventListener("change", () => {
+  const file = photoInput.files && photoInput.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    // Shrink to max 1280px so the vision model stays fast on the GPU.
+    const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    pendingPhoto = { b64: dataUrl.split(",")[1], dataUrl };
+    photoPreviewImg.src = dataUrl;
+    photoPreview.classList.remove("hidden");
+    syncComposer();
+    msgInput.focus();
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    appendMessage("assistant", "I could not read that photo. Try another one.", "system", null);
+  };
+  img.src = url;
+});
+
 function syncComposer() {
-  sendBtn.disabled = !msgInput.value.trim();
+  sendBtn.disabled = !msgInput.value.trim() && !pendingPhoto;
   msgInput.style.height = "auto";
   msgInput.style.height = Math.min(msgInput.scrollHeight, 140) + "px";
 }

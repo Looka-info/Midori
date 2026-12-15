@@ -1,7 +1,9 @@
 use crate::auth::{is_authorized, sign_session, COOKIE_NAME};
 use crate::config::Config;
 use crate::db::Database;
-use crate::llm::{OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT};
+use crate::llm::{
+    base64_decode, base64_encode, OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT,
+};
 use crate::tools::{execute_tool, risk_level, summarize_action, RiskLevel};
 use axum::{
     extract::{
@@ -35,7 +37,12 @@ struct LoginReq {
 #[serde(tag = "type")]
 enum WsClientMsg {
     #[serde(rename = "chat")]
-    Chat { text: String },
+    Chat {
+        text: String,
+        /// Optional photo from the phone, raw base64 JPEG (no data URL).
+        #[serde(default)]
+        image: Option<String>,
+    },
     #[serde(rename = "approval")]
     Approval { action_id: String, approved: bool },
 }
@@ -46,6 +53,7 @@ struct StatusResp {
     models: Vec<String>,
     chat_model: String,
     coder_model: String,
+    vision_model: String,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -144,6 +152,7 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
         models: health.models,
         chat_model: state.config.chat_model.clone(),
         coder_model: state.config.coder_model.clone(),
+        vision_model: state.config.vision_model.clone(),
     })
     .into_response()
 }
@@ -212,13 +221,46 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         };
 
         match parsed {
-            WsClientMsg::Chat { text } => {
+            WsClientMsg::Chat { text, image } => {
                 let trimmed = text.trim();
-                if trimmed.is_empty() {
+                let image = image.filter(|i| !i.trim().is_empty());
+                if trimmed.is_empty() && image.is_none() {
                     continue;
                 }
-                let _ = state.db.add_message("user", trimmed, None, None);
-                run_chat_turn(&state, &mut sender, trimmed).await;
+                let user_text = if trimmed.is_empty() {
+                    "What is in this photo?"
+                } else {
+                    trimmed
+                };
+                // Save the photo so it stays in chat history.
+                let mut image_url: Option<String> = None;
+                if let Some(b64) = &image {
+                    if b64.len() > 12_000_000 {
+                        send_json(
+                            &mut sender,
+                            json!({ "type": "error", "text": "That photo is too large. Try a smaller one." }),
+                        )
+                        .await;
+                        continue;
+                    }
+                    match base64_decode(b64) {
+                        Ok(bytes) => {
+                            let filename = format!("upload-{}.jpg", uuid::Uuid::new_v4());
+                            let path = state.config.screenshots_dir.join(&filename);
+                            if std::fs::write(&path, bytes).is_ok() {
+                                image_url = Some(format!("/screenshots/{filename}"));
+                            }
+                        }
+                        Err(e) => {
+                            send_json(&mut sender, json!({ "type": "error", "text": e })).await;
+                            continue;
+                        }
+                    }
+                }
+                let _ = state
+                    .db
+                    .add_message("user", user_text, None, image_url.as_deref());
+                run_chat_turn(&state, &mut sender, user_text, image.as_deref()).await;
             }
             WsClientMsg::Approval { action_id, approved } => {
                 handle_approval(&state, &mut sender, &action_id, approved).await;
@@ -230,12 +272,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 async fn run_chat_turn(
     state: &Arc<AppState>,
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    _user_text: &str,
+    user_text: &str,
+    image_b64: Option<&str>,
 ) {
     let mut llm_messages = vec![OllamaMessage {
         role: "system".to_string(),
         content: MIDORI_SYSTEM_PROMPT.to_string(),
         tool_calls: None,
+        images: None,
     }];
 
     if let Ok(history) = state.db.recent_messages(10) {
@@ -244,7 +288,34 @@ async fn run_chat_turn(
                 role: m.role,
                 content: m.content,
                 tool_calls: None,
+                images: None,
             });
+        }
+    }
+
+    // Eyes: if a photo came with the message, look at it first and give
+    // the chat model the vision report, so Midori answers in character.
+    if let Some(b64) = image_b64 {
+        send_json(
+            sender,
+            json!({ "type": "status", "stage": "vision", "text": format!("Looking at your photo with {}", state.config.vision_model) }),
+        )
+        .await;
+        match state.ollama.ask_vision(&state.config, user_text, b64).await {
+            Ok(report) => {
+                llm_messages.push(OllamaMessage {
+                    role: "user".to_string(),
+                    content: format!(
+                        "[Photo attached to my message. Your vision report of it:]\n{report}\n[Answer my message using this report.]"
+                    ),
+                    tool_calls: None,
+                    images: None,
+                });
+            }
+            Err(e) => {
+                send_json(sender, json!({ "type": "error", "text": e })).await;
+                return;
+            }
         }
     }
 
@@ -360,6 +431,52 @@ async fn run_chat_turn(
                     Ok(ans) => ans,
                     Err(e) => format!("Coder error: {e}"),
                 }
+            } else if name == "look_at_screen" {
+                let question = args
+                    .get("question")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("What is on this screen?")
+                    .to_string();
+                send_json(
+                    sender,
+                    json!({ "type": "status", "stage": "vision", "text": format!("Looking at your screen with {}", state.config.vision_model) }),
+                )
+                .await;
+                let screenshots_dir = state.config.screenshots_dir.clone();
+                let shot = tokio::task::spawn_blocking(move || {
+                    execute_tool("take_screenshot", &json!({}), &screenshots_dir)
+                })
+                .await;
+                match shot {
+                    Ok(Ok(out)) => {
+                        if let Some(img) = &out.image_url {
+                            latest_image = Some(img.clone());
+                        }
+                        let file = out
+                            .image_url
+                            .as_deref()
+                            .and_then(|u| u.rsplit('/').next())
+                            .map(|name| state.config.screenshots_dir.join(name));
+                        match file.and_then(|path| std::fs::read(path).ok()) {
+                            Some(bytes) => {
+                                let b64 = base64_encode(&bytes);
+                                match state
+                                    .ollama
+                                    .ask_vision(&state.config, &question, &b64)
+                                    .await
+                                {
+                                    Ok(report) => format!(
+                                        "Vision report of the PC screen:\n{report}"
+                                    ),
+                                    Err(e) => format!("Vision error: {e}"),
+                                }
+                            }
+                            None => "Tool error: screenshot file could not be read".to_string(),
+                        }
+                    }
+                    Ok(Err(e)) => format!("Tool error: {e}"),
+                    Err(e) => format!("Task join error: {e}"),
+                }
             } else {
                 send_json(
                     sender,
@@ -390,6 +507,7 @@ async fn run_chat_turn(
                 role: "tool".to_string(),
                 content: tool_text,
                 tool_calls: None,
+                images: None,
             });
         }
     }

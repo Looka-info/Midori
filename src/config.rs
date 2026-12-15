@@ -10,6 +10,7 @@ pub struct Config {
     pub ollama_url: String,
     pub chat_model: String,
     pub coder_model: String,
+    pub vision_model: String,
     pub data_dir: PathBuf,
     pub screenshots_dir: PathBuf,
 }
@@ -51,6 +52,8 @@ impl Config {
                 .unwrap_or_else(|_| "huihui_ai/qwen3-abliterated:4b".to_string()),
             coder_model: std::env::var("MIDORI_CODER_MODEL")
                 .unwrap_or_else(|_| "qwen2.5-coder:3b".to_string()),
+            vision_model: std::env::var("MIDORI_VISION_MODEL")
+                .unwrap_or_else(|_| "qwen2.5vl:3b".to_string()),
             data_dir,
             screenshots_dir,
         }

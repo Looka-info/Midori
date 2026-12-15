@@ -33,6 +33,36 @@ pub struct OllamaMessage {
     pub thinking: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<OllamaToolCall>>,
+    /// Base64 images for vision models, Ollama `images` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+}
+
+/// Small base64 encoder so vision needs no extra crate.
+pub fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0] as u32,
+            *chunk.get(1).unwrap_or(&0) as u32,
+            *chunk.get(2).unwrap_or(&0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,7 +92,8 @@ You have tools to inspect the PC (CPU/GPU/RAM stats, screenshots, files, process
 - Use tools whenever the user asks about their PC, files, apps, music, volume, clipboard, or screen. For music or video requests call `media_control`; for volume call `volume_control`; do not just say you did it.
 - `run_command` and `clipboard_write` need the user's approval on their phone, so state the exact command or text plainly. Prefer a dedicated safe tool over a shell command when one fits.
 - For coding, scripting, or debugging requests, call `ask_coder` so `qwen2.5-coder:3b` handles the code.
-- Never fabricate tool outputs or file contents.";
+- You have eyes. When the user sends a photo, a vision report of it is included in the conversation; answer from that report. When the user asks what is on their screen, to read the screen, or to explain an error or window, call `look_at_screen`. Call `take_screenshot` only when they just want the picture sent to their phone.
+- Never fabricate tool outputs, file contents, or things in a photo or screenshot that the vision report does not mention.";
 
 impl OllamaClient {
     pub fn new(base_url: &str) -> Self {
@@ -188,6 +219,7 @@ impl OllamaClient {
             } else {
                 Some(collected_tools)
             },
+            images: None,
         })
     }
 
@@ -232,5 +264,119 @@ impl OllamaClient {
             .await
             .map_err(|e| format!("Invalid coder response: {e}"))?;
         Ok(parsed.message.map(|m| m.content).unwrap_or_default())
+    }
+
+    /// Look at one image with the vision model and report what is in it.
+    /// `image_b64` is raw base64, no data URL prefix.
+    pub async fn ask_vision(
+        &self,
+        config: &Config,
+        question: &str,
+        image_b64: &str,
+    ) -> Result<String, String> {
+        let url = format!("{}/api/chat", self.base_url);
+        let payload = json!({
+            "model": config.vision_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are Midori's eyes. Report exactly what is in the image: the scene, objects, people, layout, and every readable piece of text, word for word where you can. For a computer screen, name the open apps and windows, visible errors, and important buttons or values. Answer the user's question from the image. Never invent details you cannot see; say when something is blurry or unreadable."
+                },
+                {
+                    "role": "user",
+                    "content": question,
+                    "images": [image_b64]
+                }
+            ],
+            "stream": false,
+            "keep_alive": "5m",
+            "options": {
+                "num_predict": 1024,
+                "num_ctx": 4096
+            }
+        });
+
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Cannot reach Ollama vision model: {e}"))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if text.contains("not found") {
+                return Err(format!(
+                    "Vision model {} is not downloaded yet. Run setup_ollama.ps1 again, or: ollama pull {}",
+                    config.vision_model, config.vision_model
+                ));
+            }
+            return Err(format!("Vision model error ({status}): {text}"));
+        }
+
+        let parsed: ChatChunk = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid vision response: {e}"))?;
+        let report = parsed.message.map(|m| m.content).unwrap_or_default();
+        if report.trim().is_empty() {
+            Err("Vision model returned an empty report.".to_string())
+        } else {
+            Ok(report)
+        }
+    }
+}
+
+/// Small base64 decoder for photos sent from the phone.
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn value(byte: u8) -> Result<u32, String> {
+        match byte {
+            b'A'..=b'Z' => Ok((byte - b'A') as u32),
+            b'a'..=b'z' => Ok((byte - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((byte - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("Invalid base64 image data".to_string()),
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return Err("Invalid base64 image data".to_string());
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks(4) {
+        let padding = chunk.iter().filter(|&&b| b == b'=').count();
+        let mut n: u32 = 0;
+        for (i, &byte) in chunk.iter().enumerate() {
+            let v = if byte == b'=' { 0 } else { value(byte)? };
+            n |= v << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if padding < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if padding < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{base64_decode, base64_encode};
+
+    #[test]
+    fn base64_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_decode("Zm9vYmFy").unwrap(), b"foobar");
+        assert_eq!(base64_decode("Zg==").unwrap(), b"f");
+        assert!(base64_decode("!!").is_err());
     }
 }
