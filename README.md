@@ -56,6 +56,7 @@ account and no API key; only web searches leave your PC, when you ask for one.
 | ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
 | 🛡️ **Security mode** | Decepticon style operator console: authorized recon, ports, headers, exposed files, findings ranked by severity, verdict by your own model | Open SECURITY tab, name your target |
 | 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
+| 🔓 **Trusted full access** | Owner toggle that pre-approves risky PC actions: no approval taps, longer computer tasks, every action still logged | Tap **FULL ACCESS OFF** |
 | 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
 
 ## How it works
@@ -70,7 +71,8 @@ term memories, and reminders (`rusqlite`, WAL mode). A background ticker
 checks every 2 seconds for due reminders and broadcasts them to connected
 clients, while the main thread runs the Windows tray icon. The chat model
 decides when to use a tool. Safe tools run instantly; risky ones wait for
-your approval tap on the phone, with the exact command or text shown first.
+your approval tap on the phone, with the exact command or text shown first,
+unless you turn on trusted full-access mode (below), which pre-approves them.
 
 A single turn looks like this:
 
@@ -263,7 +265,8 @@ Give her a task in plain words:
 > "Open Spotify and play my liked songs"
 > "Go to my portfolio site and check the contact section looks right"
 
-She shows an approval card first. After your tap, she loops: screenshot,
+She shows an approval card first (unless trusted full-access mode is on).
+Then she loops: screenshot,
 vision model picks one action (click, double click, right click, type, key
 combo, scroll, wait), she does it with the real mouse and keyboard, then
 looks again. Every step appears live in the thinking card, and the final
@@ -280,7 +283,8 @@ flowchart LR
     D -->|Stuck, password, payment, captcha| G[Stops and tells you why]
 ```
 
-Guardrails: maximum **15 steps** per task, one small action at a time, and
+Guardrails: maximum **15 steps** per task (**50** in trusted full-access
+mode), one small action at a time, and
 she stops instead of guessing when the screen asks for a password, payment,
 or captcha. Typing pastes through the clipboard and restores what was there.
 Prefer the instant tools for simple jobs (pause music, volume, open an app);
@@ -291,7 +295,7 @@ work best: one goal, named app or site, done when visible.
 
 Midori runs your PC from chat or voice. Tools split into two groups: safe
 ones run instantly, risky ones show an approval card with the exact action
-and wait for your tap.
+and wait for your tap, unless trusted full-access mode is on.
 
 | Tool | What it does | Approval |
 | --- | --- | --- |
@@ -308,7 +312,7 @@ and wait for your tap.
 | `web_search` | DuckDuckGo search with titles, snippets, and source URLs | Instant |
 | `set_reminder`, `list_reminders`, `cancel_reminder` | Timers and reminders she speaks aloud when due | Instant |
 | `security_scan` | Authorized checks on one host: DNS, ports, headers, exposed files | **Your tap** |
-| `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps | **Your tap** |
+| `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps (50 trusted) | **Your tap** |
 | `clipboard_write` | Copy text to your clipboard | **Your tap** |
 | `run_command` | Run a `cmd` command, output and exit code returned, 30s default timeout (max 120s) | **Your tap** |
 | `write_file`, `delete_file` | Create or delete a file | **Your tap** |
@@ -318,6 +322,31 @@ and wait for your tap.
 Media and volume use the real Windows media keys, so they work with Spotify,
 YouTube, VLC, and anything else that listens to those keys. Commands run
 hidden, with no console window flashing on your screen.
+
+## Trusted full-access mode
+
+Tap **FULL ACCESS OFF** next to the CHAT / SECURITY tabs and confirm. That is
+you, the owner, pre-approving risky PC actions:
+
+- Terminal commands, file write/delete, open/kill apps, clipboard write,
+  power actions, security scans and computer use run **without an approval
+  card**, and the result goes straight back to Midori so she keeps working
+  in the same turn (up to 12 tool rounds instead of 5).
+- Computer-use tasks get **50 steps** instead of 15.
+- An amber banner stays on screen while the mode is on, on every connected
+  device, and tapping **FULL ACCESS ON** turns it off at once. The choice is
+  saved in SQLite on your PC, so it survives restarts.
+- Every risky action is still written to the `actions` audit log with its
+  exact summary, arguments and result, and each one appears live in the
+  thinking card as `Trusted full access: ...`.
+- She still stops for passwords, payments and captchas, security scans stay
+  scoped to one authorized host, and she has only the rights of the Windows
+  user running her. No admin unless you launch her as administrator.
+
+`MIDORI_TRUSTED_FULL_ACCESS=true` in `.env` sets the starting value before
+the toggle is ever used; after that, the saved toggle wins. Keep the PIN
+private and keep her on your Wi-Fi or Tailscale only while this is on: anyone
+who can unlock Midori can run your PC.
 
 ## Always on: tray and auto start
 
@@ -351,6 +380,7 @@ PIN, which you should change.
 | `MIDORI_CHAT_MODEL` | `huihui_ai/qwen3-abliterated:4b` | Chat and tool router |
 | `MIDORI_CODER_MODEL` | `qwen2.5-coder:3b` | Coding specialist |
 | `MIDORI_VISION_MODEL` | `qwen2.5vl:3b` | Her eyes |
+| `MIDORI_TRUSTED_FULL_ACCESS` | `false` | Starting value for trusted full-access mode; the in-app toggle overrides it once used |
 
 ## Safety model
 
@@ -361,10 +391,12 @@ PIN, which you should change.
 - **PIN gated.** Every page and the chat WebSocket require your PIN session.
   Change the default PIN before exposing her beyond your own network, and
   prefer Tailscale over port forwarding.
-- **Approvals for anything risky.** Writing or deleting files, copying to the
-  clipboard, running commands, opening or killing apps, and power actions
-  all wait for your tap, showing the exact action first. She cannot run
-  something behind your back.
+- **Approvals for anything risky, unless you pre-approve them.** Writing or
+  deleting files, copying to the clipboard, running commands, opening or
+  killing apps, and power actions wait for your tap, showing the exact
+  action first. Trusted full-access mode is the one exception, it is off by
+  default, it needs your confirm tap to enable, it shows a permanent banner
+  while on, and every action it runs is audit-logged.
 - **Never commit secrets.** `.env`, `data/`, screenshots, and built binaries
   are gitignored. Keep it that way: your PIN, session secret, and chat
   database do not belong in a public repo.
@@ -423,6 +455,7 @@ Midori/
 - [x] Reminders and timers she speaks aloud
 - [x] Multiple saved chats, stop and regenerate
 - [x] Always on: auto start with Windows, tray icon
+- [x] Trusted full-access mode: owner pre-approval, audit log, 50-step computer use
 
 ---
 

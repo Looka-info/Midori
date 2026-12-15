@@ -21,6 +21,9 @@ const photoPreview = document.getElementById("photo-preview");
 const photoPreviewImg = document.getElementById("photo-preview-img");
 let pendingPhoto = null; // { b64, dataUrl } waiting to send
 const voiceBtn = document.getElementById("voice-btn");
+const trustedBtn = document.getElementById("trusted-btn");
+const trustedBanner = document.getElementById("trusted-banner");
+let trustedFullAccess = false;
 const composerHint = document.getElementById("composer-hint");
 const DEFAULT_HINT = composerHint.textContent;
 
@@ -96,6 +99,7 @@ async function refreshStatus() {
       ? `Online · ${data.chat_model}`
       : "Ollama offline on your PC";
     statusPill.className = `status-text ${data.online ? "online" : "offline"}`;
+    renderTrusted(!!data.trusted_full_access);
   } catch {
     statusPill.textContent = "Cannot reach your PC";
     statusPill.className = "status-text offline";
@@ -232,6 +236,42 @@ function showEmptyState() {
   }
 }
 
+/* ---------- Trusted full-access mode ---------- */
+
+function renderTrusted(enabled) {
+  trustedFullAccess = enabled;
+  trustedBtn.setAttribute("aria-pressed", String(enabled));
+  trustedBtn.classList.toggle("on", enabled);
+  trustedBtn.innerHTML = `<span class="tab-dot"></span>FULL ACCESS ${enabled ? "ON" : "OFF"}`;
+  trustedBanner.classList.toggle("hidden", !enabled);
+}
+
+trustedBtn.addEventListener("click", async () => {
+  const next = !trustedFullAccess;
+  if (next && !confirm(
+    "Turn on trusted full access?\n\nMidori will run terminal commands, write and delete files, open and kill apps, and use your mouse and keyboard WITHOUT asking first. Every action is still logged, and she still stops for passwords, payments and captchas.\n\nOnly keep this on while your PIN is private and Midori is reachable only on your Wi-Fi or Tailscale."
+  )) return;
+  const res = await fetch("/api/settings/trusted-full-access", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: next }),
+  });
+  if (!res.ok) {
+    appendMessage("assistant", "Could not change trusted full-access mode. Check that Midori is still running on your PC.", "error", null);
+    return;
+  }
+  const data = await res.json();
+  renderTrusted(!!data.trusted_full_access);
+  appendMessage(
+    "assistant",
+    data.trusted_full_access
+      ? "Trusted full access is ON. I will run PC actions without approval taps and log every one. Tap FULL ACCESS ON to turn it off."
+      : "Trusted full access is OFF. Risky PC actions will ask for your approval tap again.",
+    "system",
+    null
+  );
+});
+
 function removeEmptyState() {
   document.getElementById("empty-state")?.remove();
 }
@@ -260,6 +300,8 @@ function connectWs() {
       loadChats();
     } else if (data.type === "stopped") {
       endLive("Stopped");
+    } else if (data.type === "trusted_full_access") {
+      renderTrusted(!!data.enabled);
     } else if (data.type === "reminder_due") {
       const msg = `**Reminder:** ${data.text}`;
       appendMessage("assistant", msg, "reminder", null);

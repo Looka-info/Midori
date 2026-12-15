@@ -5,7 +5,8 @@ use crate::llm::{
     base64_decode, base64_encode, OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT,
 };
 use crate::tools::{
-    computer_action, execute_tool, risk_level, summarize_action, web_search_async, RiskLevel,
+    computer_action, execute_tool, requires_approval, risk_level, summarize_action,
+    web_search_async, RiskLevel,
 };
 use axum::{
     extract::{
@@ -57,6 +58,11 @@ struct CreateChatReq {
 }
 
 #[derive(Deserialize)]
+struct TrustedFullAccessReq {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
 struct RenameChatReq {
     title: String,
 }
@@ -96,6 +102,7 @@ enum WsClientMsg {
 #[derive(Serialize)]
 struct StatusResp {
     online: bool,
+    trusted_full_access: bool,
     models: Vec<String>,
     chat_model: String,
     coder_model: String,
@@ -115,6 +122,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/auth/check", get(auth_check))
         .route("/api/status", get(status))
+        .route(
+            "/api/settings/trusted-full-access",
+            post(set_trusted_full_access),
+        )
         .route("/api/chats", get(list_chats).post(create_chat))
         .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/delete", post(delete_chat))
@@ -202,12 +213,51 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
     let health = state.ollama.health().await;
     Json(StatusResp {
         online: health.online,
+        trusted_full_access: trusted_full_access(&state),
         models: health.models,
         chat_model: state.config.chat_model.clone(),
         coder_model: state.config.coder_model.clone(),
         vision_model: state.config.vision_model.clone(),
     })
     .into_response()
+}
+
+/// Trusted full-access mode: the owner has pre-approved risky PC actions,
+/// so they run without an approval tap. The saved UI toggle wins; until it
+/// is used, MIDORI_TRUSTED_FULL_ACCESS in .env is the starting value.
+fn trusted_full_access(state: &Arc<AppState>) -> bool {
+    state
+        .db
+        .trusted_full_access()
+        .unwrap_or(state.config.trusted_full_access_default)
+}
+
+async fn set_trusted_full_access(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<TrustedFullAccessReq>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.set_trusted_full_access(body.enabled) {
+        Ok(()) => {
+            tracing::warn!(
+                "Trusted full-access mode turned {}",
+                if body.enabled { "ON" } else { "OFF" }
+            );
+            // Tell every connected phone/browser so the banner stays honest.
+            let _ = state.events_tx.send(json!({
+                "type": "trusted_full_access",
+                "enabled": body.enabled
+            }));
+            Json(json!({ "ok": true, "trusted_full_access": body.enabled })).into_response()
+        }
+        Err(e) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+                .into_response()
+        }
+    }
 }
 
 async fn list_chats(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
@@ -532,6 +582,13 @@ async fn run_chat_turn(
         }
     }
 
+    let trusted_at_start = trusted_full_access(state);
+    if trusted_at_start {
+        system_prompt.push_str(
+            "\n\n[Trusted full-access mode is ON. The owner has pre-approved risky PC actions, so tools run without an approval tap. Carry the task through to completion in this turn: act, check the result with a tool, and keep going until it is done or truly blocked. Still stop for passwords, payments and captchas, and only delete files or shut the PC down when the owner actually asked for that.]",
+        );
+    }
+
     let mut llm_messages = vec![OllamaMessage {
         role: "system".to_string(),
         content: system_prompt,
@@ -579,7 +636,8 @@ async fn run_chat_turn(
     let mut latest_image: Option<String> = None;
     let mut active_model = state.config.chat_model.clone();
 
-    for _round in 0..5 {
+    let max_rounds = if trusted_at_start { 12 } else { 5 };
+    for _round in 0..max_rounds {
         send_json(
             sender,
             json!({ "type": "status", "stage": "thinking", "text": format!("Thinking with {active_model}") }),
@@ -652,6 +710,12 @@ async fn run_chat_turn(
             let name = call.function.name;
             let args = call.function.arguments;
 
+            // Risky tools always land in the actions audit log. Normally
+            // they then wait for the approval tap; in trusted full-access
+            // mode the owner has pre-approved them, so they run now and
+            // the result goes back to the model in the same turn.
+            let trusted = trusted_full_access(state);
+            let mut trusted_action: Option<(String, String)> = None;
             if risk_level(&name) == RiskLevel::Risky {
                 let action_id = uuid::Uuid::new_v4().to_string();
                 let summary = summarize_action(&name, &args);
@@ -660,21 +724,45 @@ async fn run_chat_turn(
                     send_json(sender, json!({ "type": "error", "text": e.to_string() })).await;
                     return;
                 }
+                if requires_approval(&name, trusted) {
+                    send_json(
+                        sender,
+                        json!({
+                            "type": "approval_required",
+                            "action_id": action_id,
+                            "tool_name": name,
+                            "summary": summary,
+                            "args": args
+                        }),
+                    )
+                    .await;
+                    return;
+                }
+                trusted_action = Some((action_id, summary));
+            }
+
+            let tool_text = if let Some((action_id, summary)) = trusted_action {
                 send_json(
                     sender,
                     json!({
-                        "type": "approval_required",
-                        "action_id": action_id,
-                        "tool_name": name,
-                        "summary": summary,
-                        "args": args
+                        "type": "status",
+                        "stage": "trusted",
+                        "text": format!("Trusted full access: {summary}")
                     }),
                 )
                 .await;
-                return;
-            }
-
-            let tool_text = if name == "ask_coder" {
+                let (result, image_url, ok) =
+                    execute_risky_tool(state, sender, &name, &args, trusted).await;
+                let _ = state.db.update_action_status(
+                    &action_id,
+                    if ok { "executed" } else { "failed" },
+                    Some(&result),
+                );
+                if let Some(img) = image_url {
+                    latest_image = Some(img);
+                }
+                result
+            } else if name == "ask_coder" {
                 active_model = state.config.coder_model.clone();
                 let task = args
                     .get("task")
@@ -832,9 +920,46 @@ async fn run_chat_turn(
 
     send_json(
         sender,
-        json!({ "type": "error", "text": "Stopped after 5 tool rounds." }),
+        json!({ "type": "error", "text": format!("Stopped after {max_rounds} tool rounds.") }),
     )
     .await;
+}
+
+/// Run one risky tool now. Shared by the approval tap and by trusted
+/// full-access mode. Returns (result text, image url, success).
+async fn execute_risky_tool(
+    state: &Arc<AppState>,
+    sender: &WsOut,
+    name: &str,
+    args: &Value,
+    trusted: bool,
+) -> (String, Option<String>, bool) {
+    if name == "computer_task" {
+        let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("");
+        let max_steps = if trusted { 50 } else { 15 };
+        return run_computer_task(state, sender, task, max_steps).await;
+    }
+    if name == "security_scan" {
+        let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+        let objective = args
+            .get("objective")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let (result, ok) = run_security_scan(state, sender, target, objective).await;
+        return (result, None, ok);
+    }
+    let screenshots_dir = state.config.screenshots_dir.clone();
+    let tool_name = name.to_string();
+    let args = args.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        execute_tool(&tool_name, &args, &screenshots_dir)
+    })
+    .await;
+    match res {
+        Ok(Ok(out)) => (out.text, out.image_url, true),
+        Ok(Err(e)) => (e, None, false),
+        Err(e) => (format!("Execution error: {e}"), None, false),
+    }
 }
 
 async fn handle_approval(
@@ -880,121 +1005,27 @@ async fn handle_approval(
     .await;
 
     let args: Value = serde_json::from_str(&action.args_json).unwrap_or_default();
-
-    // Computer use runs its own look-act loop here, after approval.
-    if action.tool_name == "computer_task" {
-        let task = args
-            .get("task")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let (result, image_url, ok) = run_computer_task(state, sender, &task).await;
-        let status = if ok { "executed" } else { "failed" };
-        let _ = state
-            .db
-            .update_action_status(action_id, status, Some(&result));
-        let _ = state
-            .db
-            .add_message("assistant", &result, Some("system"), image_url.as_deref());
-        send_json(
-            sender,
-            json!({
-                "type": "action_result",
-                "action_id": action_id,
-                "status": status,
-                "result": result,
-                "image_url": image_url
-            }),
-        )
-        .await;
-        return;
-    }
-
-    if action.tool_name == "security_scan" {
-        let target = args
-            .get("target")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let objective = args
-            .get("objective")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let (result, ok) = run_security_scan(state, sender, &target, &objective).await;
-        let status = if ok { "executed" } else { "failed" };
-        let _ = state
-            .db
-            .update_action_status(action_id, status, Some(&result));
-        let _ = state
-            .db
-            .add_message("assistant", &result, Some("system"), None);
-        send_json(
-            sender,
-            json!({
-                "type": "action_result",
-                "action_id": action_id,
-                "status": status,
-                "result": result
-            }),
-        )
-        .await;
-        return;
-    }
-
-    let screenshots_dir = state.config.screenshots_dir.clone();
-    let tool_name = action.tool_name.clone();
-    let res = tokio::task::spawn_blocking(move || execute_tool(&tool_name, &args, &screenshots_dir))
-        .await;
-
-    match res {
-        Ok(Ok(out)) => {
-            let _ = state
-                .db
-                .update_action_status(action_id, "executed", Some(&out.text));
-            let _ = state
-                .db
-                .add_message("assistant", &out.text, Some("system"), out.image_url.as_deref());
-            send_json(
-                sender,
-                json!({
-                    "type": "action_result",
-                    "action_id": action_id,
-                    "status": "executed",
-                    "result": out.text
-                }),
-            )
-            .await;
-        }
-        Ok(Err(e)) => {
-            let _ = state.db.update_action_status(action_id, "failed", Some(&e));
-            let _ = state.db.add_message("assistant", &e, Some("system"), None);
-            send_json(
-                sender,
-                json!({
-                    "type": "action_result",
-                    "action_id": action_id,
-                    "status": "failed",
-                    "result": e
-                }),
-            )
-            .await;
-        }
-        Err(e) => {
-            let err = format!("Execution error: {e}");
-            let _ = state.db.update_action_status(action_id, "failed", Some(&err));
-            send_json(
-                sender,
-                json!({
-                    "type": "action_result",
-                    "action_id": action_id,
-                    "status": "failed",
-                    "result": err
-                }),
-            )
-            .await;
-        }
-    }
+    let trusted = trusted_full_access(state);
+    let (result, image_url, ok) =
+        execute_risky_tool(state, sender, &action.tool_name, &args, trusted).await;
+    let status = if ok { "executed" } else { "failed" };
+    let _ = state
+        .db
+        .update_action_status(action_id, status, Some(&result));
+    let _ = state
+        .db
+        .add_message("assistant", &result, Some("system"), image_url.as_deref());
+    send_json(
+        sender,
+        json!({
+            "type": "action_result",
+            "action_id": action_id,
+            "status": status,
+            "result": result,
+            "image_url": image_url
+        }),
+    )
+    .await;
 }
 
 /* ---------- Computer use, Skydive style ---------- */
@@ -1026,18 +1057,19 @@ async fn capture_screen_b64(state: &Arc<AppState>) -> Result<(String, Option<Str
     Ok((base64_encode(&bytes), shot.image_url))
 }
 
-/// Look, act, look again. Max 15 steps, every step reported live.
+/// Look, act, look again. Every step reported live. 15 steps normally,
+/// 50 in trusted full-access mode.
 /// Returns (result text, final screenshot url, success).
 async fn run_computer_task(
     state: &Arc<AppState>,
     sender: &WsOut,
     task: &str,
+    max_steps: usize,
 ) -> (String, Option<String>, bool) {
-    const MAX_STEPS: usize = 15;
     let mut history: Vec<String> = Vec::new();
     let mut latest_image: Option<String> = None;
 
-    for step in 1..=MAX_STEPS {
+    for step in 1..=max_steps {
         send_json(
             sender,
             json!({ "type": "status", "stage": "computer", "text": format!("Step {step}: looking at your screen") }),
@@ -1172,7 +1204,7 @@ async fn run_computer_task(
 
     (
         format!(
-            "Computer task stopped after {MAX_STEPS} steps without finishing. The last screenshot shows where I got to. Give me a smaller next task and I will continue."
+            "Computer task stopped after {max_steps} steps without finishing. The last screenshot shows where I got to. Give me a smaller next task and I will continue."
         ),
         latest_image,
         false,

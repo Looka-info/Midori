@@ -11,6 +11,9 @@ pub struct Config {
     pub chat_model: String,
     pub coder_model: String,
     pub vision_model: String,
+    /// Initial value for trusted full-access mode, used only until the
+    /// owner toggles the mode in the UI (the saved setting then wins).
+    pub trusted_full_access_default: bool,
     pub data_dir: PathBuf,
     pub screenshots_dir: PathBuf,
 }
@@ -54,10 +57,22 @@ impl Config {
                 .unwrap_or_else(|_| "qwen2.5-coder:3b".to_string()),
             vision_model: std::env::var("MIDORI_VISION_MODEL")
                 .unwrap_or_else(|_| "qwen2.5vl:3b".to_string()),
+            trusted_full_access_default: parse_env_bool(
+                std::env::var("MIDORI_TRUSTED_FULL_ACCESS").ok().as_deref(),
+            ),
             data_dir,
             screenshots_dir,
         }
     }
+}
+
+/// Parse a boolean env value. Anything unrecognised stays off, so a typo
+/// can never silently enable full PC access.
+pub fn parse_env_bool(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 fn load_or_create_secret(path: &PathBuf) -> Vec<u8> {
@@ -70,4 +85,19 @@ fn load_or_create_secret(path: &PathBuf) -> Vec<u8> {
     let generated = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let _ = fs::write(path, &generated);
     generated.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_env_bool;
+
+    #[test]
+    fn trusted_mode_env_parsing_defaults_off() {
+        assert!(parse_env_bool(Some("true")));
+        assert!(parse_env_bool(Some(" ON ")));
+        assert!(parse_env_bool(Some("1")));
+        assert!(!parse_env_bool(Some("false")));
+        assert!(!parse_env_bool(Some("banana")));
+        assert!(!parse_env_bool(None));
+    }
 }

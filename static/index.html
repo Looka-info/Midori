@@ -53,7 +53,12 @@
       <button id="tab-chat" class="mode-tab active" aria-pressed="true"><span class="tab-dot"></span>CHAT</button>
       <button id="tab-security" class="mode-tab red" aria-pressed="false"><span class="tab-dot"></span>SECURITY</button>
       <span class="mode-meta" id="mode-meta">LOCAL GPU · NO CLOUD</span>
+      <button id="trusted-btn" class="mode-tab trusted" aria-pressed="false" title="Trusted full-access mode: risky PC actions run without an approval tap"><span class="tab-dot"></span>FULL ACCESS OFF</button>
     </nav>
+
+    <div id="trusted-banner" class="trusted-banner hidden" role="alert">
+      Trusted full access is ON. Commands, files, apps, mouse and keyboard run without an approval tap. Every action is logged. Tap FULL ACCESS to turn it off.
+    </div>
 
     <section id="security-panel" class="security-panel hidden" aria-label="Security operation">
       <div class="sec-head">

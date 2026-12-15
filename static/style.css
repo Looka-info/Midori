@@ -151,6 +151,18 @@ button:focus-visible, textarea:focus-visible, input:focus-visible {
   margin-left: auto; font-family: var(--mono); font-size: 0.66rem;
   letter-spacing: 0.12em; color: var(--faint);
 }
+.mode-tab.trusted { margin-left: 8px; }
+.mode-tab.trusted.on {
+  color: #1a0d00; border-color: #f59e0b; background: #f59e0b;
+}
+.mode-tab.trusted.on .tab-dot { background: #1a0d00; }
+.trusted-banner {
+  max-width: 760px; width: calc(100% - 36px); margin: 10px auto 0;
+  padding: 10px 14px; border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24; font-size: 0.82rem; line-height: 1.45;
+}
 
 /* Security panel (monochrome) */
 .security-panel {
@@ -489,6 +501,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible {
   .composer-wrap { padding-left: 10px; padding-right: 10px; }
   .mode-tabs { padding: 10px 13px 0; }
   .mode-meta { display: none; }
+  .mode-tab.trusted { margin-left: auto; }
   .security-panel { width: calc(100% - 26px); }
   .sec-grid { grid-template-columns: 1fr; }
 }

@@ -38,6 +38,11 @@ fn main() {
         cfg.chat_model,
         cfg.coder_model
     );
+    if cfg.trusted_full_access_default {
+        tracing::warn!(
+            "MIDORI_TRUSTED_FULL_ACCESS is on: risky PC actions run without an approval tap until the mode is turned off in the UI."
+        );
+    }
     if cfg.pin == "4242" {
         tracing::warn!("Using default MIDORI_PIN=4242. Set MIDORI_PIN in .env for security.");
     }

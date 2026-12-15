@@ -90,6 +90,11 @@ impl Database {
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 text TEXT NOT NULL,
@@ -514,6 +519,47 @@ impl Database {
         Ok(())
     }
 
+    /* ---------- Settings (trusted full-access mode) ---------- */
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .ok();
+        Ok(value)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Trusted full-access mode. `None` means the owner has never toggled
+    /// it, so the caller falls back to the .env default.
+    pub fn trusted_full_access(&self) -> Option<bool> {
+        match self.get_setting("trusted_full_access") {
+            Ok(Some(v)) => Some(v == "true"),
+            _ => None,
+        }
+    }
+
+    pub fn set_trusted_full_access(&self, enabled: bool) -> Result<(), rusqlite::Error> {
+        self.set_setting(
+            "trusted_full_access",
+            if enabled { "true" } else { "false" },
+        )
+    }
+
     pub fn delete_reminder(&self, id: i64) -> Result<usize, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
@@ -564,5 +610,15 @@ mod tests {
         assert_eq!(db.due_reminders("2026-01-02T00:00:00Z").unwrap().len(), 1);
         db.mark_reminder_fired(rem.id).unwrap();
         assert!(db.list_reminders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_trusted_full_access_setting_roundtrip() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        assert_eq!(db.trusted_full_access(), None);
+        db.set_trusted_full_access(true).unwrap();
+        assert_eq!(db.trusted_full_access(), Some(true));
+        db.set_trusted_full_access(false).unwrap();
+        assert_eq!(db.trusted_full_access(), Some(false));
     }
 }

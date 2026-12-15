@@ -44,6 +44,13 @@ pub fn risk_level(tool_name: &str) -> RiskLevel {
     }
 }
 
+/// Whether a tool must wait for the owner's approval tap. In trusted
+/// full-access mode the owner has pre-approved risky PC actions, so they
+/// run at once (and are still written to the actions audit log).
+pub fn requires_approval(tool_name: &str, trusted_full_access: bool) -> bool {
+    risk_level(tool_name) == RiskLevel::Risky && !trusted_full_access
+}
+
 pub fn summarize_action(tool_name: &str, args: &Value) -> String {
     match tool_name {
         "write_file" => format!(
@@ -76,7 +83,7 @@ pub fn summarize_action(tool_name: &str, args: &Value) -> String {
             format!("Copy to clipboard: {preview}")
         }
         "computer_task" => format!(
-            "Use your PC like a person (mouse and keyboard, up to 15 steps): {}",
+            "Use your PC like a person (mouse and keyboard, up to 15 steps, 50 in trusted mode): {}",
             args.get("task").and_then(|v| v.as_str()).unwrap_or("?")
         ),
         "security_scan" => format!(
@@ -123,7 +130,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "computer_task",
-                "description": "Use the Windows PC like a person: look at the screen, click, type, scroll, and press keys step by step until the task is done (max 15 steps). Use for multi-step screen work like opening a site and searching, filling a form the user described, navigating an app, or clicking through settings. Requires user approval on phone before starting. Prefer instant dedicated tools (media, volume, open_app, run_command) when one fits; use computer_task when the work needs eyes and a mouse.",
+                "description": "Use the Windows PC like a person: look at the screen, click, type, scroll, and press keys step by step until the task is done (max 15 steps, or 50 in trusted full-access mode). Use for multi-step screen work like opening a site and searching, filling a form the user described, navigating an app, or clicking through settings. Needs the owner's approval tap first, unless trusted full-access mode is on. Prefer instant dedicated tools (media, volume, open_app, run_command) when one fits; use computer_task when the work needs eyes and a mouse.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -137,7 +144,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "security_scan",
-                "description": "Authorized security checks on ONE host the user owns or is authorized to test: DNS, common open ports, HTTPS security headers, HTTP redirect, exposed file status. Use when the user asks to scan, audit, or check the security of their own site or an authorized target. Requires user approval on phone. Never use on targets the user does not own or lack authorization for.",
+                "description": "Authorized security checks on ONE host the user owns or is authorized to test: DNS, common open ports, HTTPS security headers, HTTP redirect, exposed file status. Use when the user asks to scan, audit, or check the security of their own site or an authorized target. Needs the owner's approval tap first, unless trusted full-access mode is on. Never use on targets the user does not own or lack authorization for.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -223,7 +230,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a file on the Windows PC. Requires user approval on phone.",
+                "description": "Create or overwrite a file on the Windows PC. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -238,7 +245,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "delete_file",
-                "description": "Delete a file on the Windows PC. Requires user approval on phone.",
+                "description": "Delete a file on the Windows PC. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -252,7 +259,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "open_app",
-                "description": "Open an application, file, or URL on the Windows PC. Requires user approval on phone.",
+                "description": "Open an application, file, or URL on the Windows PC. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -266,7 +273,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "kill_process",
-                "description": "Terminate a running process by PID or name. Requires user approval on phone.",
+                "description": "Terminate a running process by PID or name. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -280,7 +287,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "system_power",
-                "description": "Lock, sleep, or shut down the Windows PC. Requires user approval on phone.",
+                "description": "Lock, sleep, or shut down the Windows PC. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -332,7 +339,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "clipboard_write",
-                "description": "Copy text to the Windows PC clipboard so the user can paste it. Requires user approval on phone.",
+                "description": "Copy text to the Windows PC clipboard so the user can paste it. Needs the owner's approval tap first, unless trusted full-access mode is on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -346,7 +353,7 @@ pub fn ollama_tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "Run a Windows terminal command (cmd) on the PC and return its output. Requires user approval on phone. Prefer the dedicated safe tools when one fits. Use for things like git status, ipconfig, ping, dir, or starting a dev server check.",
+                "description": "Run a Windows terminal command (cmd) on the PC and return its output. Needs the owner's approval tap first, unless trusted full-access mode is on. Prefer the dedicated safe tools when one fits. Use for things like git status, ipconfig, ping, dir, or starting a dev server check.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1159,6 +1166,11 @@ mod tests {
         assert_eq!(risk_level("clipboard_read"), RiskLevel::Safe);
         assert_eq!(risk_level("clipboard_write"), RiskLevel::Risky);
         assert_eq!(risk_level("run_command"), RiskLevel::Risky);
+        // Trusted full-access pre-approves risky tools, safe tools never wait.
+        assert!(requires_approval("run_command", false));
+        assert!(!requires_approval("run_command", true));
+        assert!(!requires_approval("computer_task", true));
+        assert!(!requires_approval("take_screenshot", false));
     }
 
     #[test]
