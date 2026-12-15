@@ -69,6 +69,10 @@ pub fn summarize_action(tool_name: &str, args: &Value) -> String {
             let preview: String = text.chars().take(80).collect();
             format!("Copy to clipboard: {preview}")
         }
+        "computer_task" => format!(
+            "Use your PC like a person (mouse and keyboard, up to 15 steps): {}",
+            args.get("task").and_then(|v| v.as_str()).unwrap_or("?")
+        ),
         _ => format!("Run {tool_name} with {args}"),
     }
 }
@@ -102,6 +106,20 @@ pub fn ollama_tool_schemas() -> Value {
                         "question": { "type": "string", "description": "What to look for or answer about the screen" }
                     },
                     "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "computer_task",
+                "description": "Use the Windows PC like a person: look at the screen, click, type, scroll, and press keys step by step until the task is done (max 15 steps). Use for multi-step screen work like opening a site and searching, filling a form the user described, navigating an app, or clicking through settings. Requires user approval on phone before starting. Prefer instant dedicated tools (media, volume, open_app, run_command) when one fits; use computer_task when the work needs eyes and a mouse.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": { "type": "string", "description": "The full task to do on screen, in the user's words with all details" }
+                    },
+                    "required": ["task"]
                 }
             }
         },
@@ -327,6 +345,7 @@ pub fn execute_tool(tool_name: &str, args: &Value, screenshots_dir: &Path) -> Re
         "take_screenshot" => take_screenshot(screenshots_dir),
         // Handled in server.rs, which owns the Ollama client.
         "look_at_screen" => Err("look_at_screen is handled by the server".to_string()),
+        "computer_task" => Err("computer_task is handled by the server".to_string()),
         "list_dir" => {
             let path = args
                 .get("path")
@@ -730,6 +749,124 @@ fn run_command(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<St
     Ok(combined.trim_end().to_string())
 }
 
+/// One physical input action for computer use. Coordinates are percent of
+/// the primary screen (0 to 100), so the vision model never needs pixels.
+pub fn computer_action(
+    action: &str,
+    x_pct: Option<f64>,
+    y_pct: Option<f64>,
+    text: Option<&str>,
+    key: Option<&str>,
+    amount: Option<i64>,
+) -> Result<String, String> {
+    let x = x_pct.unwrap_or(50.0).clamp(0.0, 100.0);
+    let y = y_pct.unwrap_or(50.0).clamp(0.0, 100.0);
+    let header = "Add-Type -AssemblyName System.Windows.Forms; \
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; \
+        public class MidoriInput { \
+        [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int x, int y); \
+        [DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e); \
+        [DllImport(\"user32.dll\")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }'; \
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
+        $px = [int]($b.Width * XPCT / 100); $py = [int]($b.Height * YPCT / 100); \
+        function Move-Mouse { [MidoriInput]::SetCursorPos($px, $py) | Out-Null; Start-Sleep -Milliseconds 180 } \
+        function Click-Left { [MidoriInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 70; [MidoriInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero) } \
+        function Key-Down($k) { [MidoriInput]::keybd_event($k,0,0,[UIntPtr]::Zero) } \
+        function Key-Up($k) { [MidoriInput]::keybd_event($k,0,2,[UIntPtr]::Zero) } \
+        function Tap($k) { Key-Down $k; Start-Sleep -Milliseconds 60; Key-Up $k }";
+    let header = header
+        .replace("XPCT", &format!("{x:.2}"))
+        .replace("YPCT", &format!("{y:.2}"));
+
+    let body = match action {
+        "click" => "Move-Mouse; Click-Left".to_string(),
+        "double_click" => "Move-Mouse; Click-Left; Start-Sleep -Milliseconds 120; Click-Left".to_string(),
+        "right_click" => "Move-Mouse; [MidoriInput]::mouse_event(8,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 70; [MidoriInput]::mouse_event(16,0,0,0,[UIntPtr]::Zero)".to_string(),
+        "move" => "Move-Mouse".to_string(),
+        "scroll" => {
+            let delta = amount.unwrap_or(-5).clamp(-20, 20) * 120;
+            format!("Move-Mouse; [MidoriInput]::mouse_event(2048,0,0,{delta},[UIntPtr]::Zero)")
+        }
+        "type" => {
+            // Paste through the clipboard, then restore what was there.
+            "Move-Mouse; Click-Left; Start-Sleep -Milliseconds 150; \
+             $old = Get-Clipboard -Raw -ErrorAction SilentlyContinue; \
+             Set-Clipboard -Value $env:MIDORI_TYPE_TEXT; \
+             Key-Down 17; Tap 86; Key-Up 17; Start-Sleep -Milliseconds 200; \
+             if ($null -ne $old) { Set-Clipboard -Value $old }"
+                .to_string()
+        }
+        "key" => {
+            let combo = key.unwrap_or("enter").to_lowercase();
+            let mut parts: Vec<&str> = combo.split('+').map(|p| p.trim()).collect();
+            let main = parts.pop().unwrap_or("enter");
+            let vk = |name: &str| -> Option<u16> {
+                Some(match name {
+                    "enter" | "return" => 0x0D,
+                    "tab" => 0x09,
+                    "esc" | "escape" => 0x1B,
+                    "space" => 0x20,
+                    "backspace" => 0x08,
+                    "delete" | "del" => 0x2E,
+                    "home" => 0x24,
+                    "end" => 0x23,
+                    "pageup" => 0x21,
+                    "pagedown" => 0x22,
+                    "up" => 0x26,
+                    "down" => 0x28,
+                    "left" => 0x25,
+                    "right" => 0x27,
+                    "win" | "windows" => 0x5B,
+                    "f5" => 0x74,
+                    single if single.len() == 1 => {
+                        single.chars().next().unwrap().to_ascii_uppercase() as u16
+                    }
+                    _ => return None,
+                })
+            };
+            let main_vk = vk(main).ok_or_else(|| format!("Unknown key: {main}"))?;
+            let mut script = String::new();
+            let mut mods: Vec<u16> = Vec::new();
+            for part in parts {
+                let code = match part {
+                    "ctrl" | "control" => 0x11,
+                    "alt" => 0x12,
+                    "shift" => 0x10,
+                    "win" | "windows" => 0x5B,
+                    _ => return Err(format!("Unknown modifier: {part}")),
+                };
+                mods.push(code);
+                script.push_str(&format!("Key-Down {code}; "));
+            }
+            script.push_str(&format!("Tap {main_vk}; "));
+            for code in mods.iter().rev() {
+                script.push_str(&format!("Key-Up {code}; "));
+            }
+            script
+        }
+        "wait" => "Start-Sleep -Milliseconds 1200".to_string(),
+        _ => return Err(format!("Unknown computer action: {action}")),
+    };
+
+    let script = format!("{header}; {body}");
+    let mut cmd = hidden_command("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    if let Some(t) = text {
+        cmd.env("MIDORI_TYPE_TEXT", t);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Computer action failed: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Did {action}"))
+    } else {
+        Err(format!(
+            "Computer action failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
 pub fn get_system_stats() -> String {
     let mut sys = System::new_all();
     sys.refresh_all();
@@ -905,6 +1042,7 @@ mod tests {
         assert_eq!(risk_level("get_system_stats"), RiskLevel::Safe);
         assert_eq!(risk_level("take_screenshot"), RiskLevel::Safe);
         assert_eq!(risk_level("look_at_screen"), RiskLevel::Safe);
+        assert_eq!(risk_level("computer_task"), RiskLevel::Risky);
         assert_eq!(risk_level("read_file"), RiskLevel::Safe);
         assert_eq!(risk_level("write_file"), RiskLevel::Risky);
         assert_eq!(risk_level("delete_file"), RiskLevel::Risky);

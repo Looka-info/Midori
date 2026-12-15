@@ -4,7 +4,7 @@ use crate::db::Database;
 use crate::llm::{
     base64_decode, base64_encode, OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT,
 };
-use crate::tools::{execute_tool, risk_level, summarize_action, RiskLevel};
+use crate::tools::{computer_action, execute_tool, risk_level, summarize_action, RiskLevel};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -562,6 +562,36 @@ async fn handle_approval(
     .await;
 
     let args: Value = serde_json::from_str(&action.args_json).unwrap_or_default();
+
+    // Computer use runs its own look-act loop here, after approval.
+    if action.tool_name == "computer_task" {
+        let task = args
+            .get("task")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (result, image_url, ok) = run_computer_task(state, sender, &task).await;
+        let status = if ok { "executed" } else { "failed" };
+        let _ = state
+            .db
+            .update_action_status(action_id, status, Some(&result));
+        let _ = state
+            .db
+            .add_message("assistant", &result, Some("system"), image_url.as_deref());
+        send_json(
+            sender,
+            json!({
+                "type": "action_result",
+                "action_id": action_id,
+                "status": status,
+                "result": result,
+                "image_url": image_url
+            }),
+        )
+        .await;
+        return;
+    }
+
     let screenshots_dir = state.config.screenshots_dir.clone();
     let tool_name = action.tool_name.clone();
     let res = tokio::task::spawn_blocking(move || execute_tool(&tool_name, &args, &screenshots_dir))
@@ -614,5 +644,201 @@ async fn handle_approval(
             )
             .await;
         }
+    }
+}
+
+/* ---------- Computer use, Skydive style ---------- */
+
+fn parse_computer_action(raw: &str) -> Option<Value> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str(&raw[start..=end]).ok()
+}
+
+async fn capture_screen_b64(state: &Arc<AppState>) -> Result<(String, Option<String>), String> {
+    let screenshots_dir = state.config.screenshots_dir.clone();
+    let shot = tokio::task::spawn_blocking(move || {
+        execute_tool("take_screenshot", &json!({}), &screenshots_dir)
+    })
+    .await
+    .map_err(|e| format!("Screenshot task failed: {e}"))??;
+    let file = shot
+        .image_url
+        .as_deref()
+        .and_then(|u| u.rsplit('/').next())
+        .map(|name| state.config.screenshots_dir.join(name));
+    let bytes = file
+        .and_then(|path| std::fs::read(path).ok())
+        .ok_or("Screenshot file could not be read")?;
+    Ok((base64_encode(&bytes), shot.image_url))
+}
+
+/// Look, act, look again. Max 15 steps, every step reported live.
+/// Returns (result text, final screenshot url, success).
+async fn run_computer_task(
+    state: &Arc<AppState>,
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    task: &str,
+) -> (String, Option<String>, bool) {
+    const MAX_STEPS: usize = 15;
+    let mut history: Vec<String> = Vec::new();
+    let mut latest_image: Option<String> = None;
+
+    for step in 1..=MAX_STEPS {
+        send_json(
+            sender,
+            json!({ "type": "status", "stage": "computer", "text": format!("Step {step}: looking at your screen") }),
+        )
+        .await;
+
+        let (b64, image_url) = match capture_screen_b64(state).await {
+            Ok(pair) => pair,
+            Err(e) => return (format!("Computer task stopped: {e}"), latest_image, false),
+        };
+        latest_image = image_url;
+
+        let history_text = if history.is_empty() {
+            "None yet, this is the first step.".to_string()
+        } else {
+            history.join("\n")
+        };
+        let raw = match state
+            .ollama
+            .ask_vision_action(&state.config, task, &history_text, &b64)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return (format!("Computer task stopped: {e}"), latest_image, false),
+        };
+
+        let Some(decision) = parse_computer_action(&raw) else {
+            return (
+                "Computer task stopped: my vision model did not return a clear action. Try again, or make the task smaller.".to_string(),
+                latest_image,
+                false,
+            );
+        };
+        let action = decision
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let reason = decision
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        if action == "done" {
+            let summary = if reason.is_empty() {
+                "Done.".to_string()
+            } else {
+                reason
+            };
+            return (
+                format!("Computer task done in {step} step(s): {summary}"),
+                latest_image,
+                true,
+            );
+        }
+        if action == "fail" {
+            let why = if reason.is_empty() {
+                "I got stuck on screen.".to_string()
+            } else {
+                reason
+            };
+            return (
+                format!("Computer task stopped at step {step}: {why}"),
+                latest_image,
+                false,
+            );
+        }
+
+        let label = if reason.is_empty() {
+            format!("Step {step}: {action}")
+        } else {
+            format!("Step {step}: {reason}")
+        };
+        send_json(
+            sender,
+            json!({ "type": "status", "stage": "computer", "text": label }),
+        )
+        .await;
+
+        let x = decision.get("x").and_then(|v| v.as_f64());
+        let y = decision.get("y").and_then(|v| v.as_f64());
+        let text = decision
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let key = decision
+            .get("key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let amount = decision.get("amount").and_then(|v| v.as_i64());
+        let action_clone = action.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            computer_action(
+                &action_clone,
+                x,
+                y,
+                text.as_deref(),
+                key.as_deref(),
+                amount,
+            )
+        })
+        .await;
+
+        match done {
+            Ok(Ok(_)) => {
+                history.push(format!(
+                    "{step}. {action} {}",
+                    if reason.is_empty() { String::new() } else { format!("({reason})") }
+                ));
+            }
+            Ok(Err(e)) => {
+                return (
+                    format!("Computer task stopped at step {step}: {e}"),
+                    latest_image,
+                    false,
+                );
+            }
+            Err(e) => {
+                return (
+                    format!("Computer task stopped at step {step}: {e}"),
+                    latest_image,
+                    false,
+                );
+            }
+        }
+
+        // Let the UI settle before the next look.
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    }
+
+    (
+        format!(
+            "Computer task stopped after {MAX_STEPS} steps without finishing. The last screenshot shows where I got to. Give me a smaller next task and I will continue."
+        ),
+        latest_image,
+        false,
+    )
+}
+
+#[cfg(test)]
+mod computer_tests {
+    use super::parse_computer_action;
+
+    #[test]
+    fn parses_plain_and_wrapped_json() {
+        let v = parse_computer_action(r#"{"action":"click","x":50,"y":20}"#).unwrap();
+        assert_eq!(v["action"], "click");
+        let v = parse_computer_action("Here is my action: {\"action\":\"done\",\"reason\":\"ok\"} done").unwrap();
+        assert_eq!(v["action"], "done");
+        assert!(parse_computer_action("no json here").is_none());
     }
 }

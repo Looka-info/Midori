@@ -42,6 +42,7 @@ account, no API key, nothing leaves your PC.
 | 📋 **Clipboard** | Read your clipboard, or copy text to it with your approval | "Copy my portfolio link" |
 | 🖥️ **PC** | CPU, GPU, RAM and disk stats, screenshots, files, processes, open apps | "Check my GPU stats" |
 | ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
+| 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
 | 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
 
 ## How it works
@@ -185,6 +186,39 @@ The vision model is a separate download, about 3.2 GB. Run
 missing, Midori tells you exactly that instead of guessing what a photo
 shows. Everything stays local: photos are never uploaded anywhere.
 
+## Computer use, Skydive style
+
+Midori can use your PC like a person, the way ChatGPT Skydive drives a Mac.
+Give her a task in plain words:
+
+> "Open the browser and search for today's biggest AI news"
+> "Open Spotify and play my liked songs"
+> "Go to my portfolio site and check the contact section looks right"
+
+She shows an approval card first. After your tap, she loops: screenshot,
+vision model picks one action (click, double click, right click, type, key
+combo, scroll, wait), she does it with the real mouse and keyboard, then
+looks again. Every step appears live in the thinking card, and the final
+screenshot lands in the chat with her result.
+
+```mermaid
+flowchart LR
+    A[Your task] --> B{Your approval tap}
+    B -->|Approve| C[Screenshot]
+    C --> D[Vision model picks one action]
+    D --> E[Click, type, key, scroll]
+    E --> C
+    D -->|Done| F[Result plus final screenshot]
+    D -->|Stuck, password, payment, captcha| G[Stops and tells you why]
+```
+
+Guardrails: maximum **15 steps** per task, one small action at a time, and
+she stops instead of guessing when the screen asks for a password, payment,
+or captcha. Typing pastes through the clipboard and restores what was there.
+Prefer the instant tools for simple jobs (pause music, volume, open an app);
+computer use is for work that needs eyes and a mouse. Small, clear tasks
+work best: one goal, named app or site, done when visible.
+
 ## PC control and tools
 
 Midori runs your PC from chat or voice. Tools split into two groups: safe
@@ -202,6 +236,7 @@ and wait for your tap.
 | `list_dir`, `read_file`, `search_files` | Browse and read files | Instant |
 | `list_processes` | Top running processes | Instant |
 | `ask_coder` | Hand a coding task to the coder model | Instant |
+| `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps | **Your tap** |
 | `clipboard_write` | Copy text to your clipboard | **Your tap** |
 | `run_command` | Run a `cmd` command, output and exit code returned, 30s default timeout (max 120s) | **Your tap** |
 | `write_file`, `delete_file` | Create or delete a file | **Your tap** |
@@ -287,6 +322,7 @@ Midori/
 - [x] PC control: media, volume, clipboard, run commands
 - [x] Eyes: photo sending and look at screen
 - [x] Refined glass UI with time-aware greeting
+- [x] Computer use: Skydive style look, click, type loop
 - [ ] Long term memory across chats
 - [ ] Web search with sources
 - [ ] Reminders and timers she speaks aloud

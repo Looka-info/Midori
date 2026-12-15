@@ -34,6 +34,6 @@
     <g><rect x="494" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="553" y="269" text-anchor="middle" fill="#8ff0c4">Ollama</text></g>
     <g><rect x="624" y="244" width="150" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="699" y="269" text-anchor="middle" fill="#8ff0c4">Abliterated</text></g>
     <g><rect x="786" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="845" y="269" text-anchor="middle" fill="#8ff0c4">Voice</text></g>
-    <g><rect x="916" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="975" y="269" text-anchor="middle" fill="#8ff0c4">Vision</text></g>
+    <g><rect x="916" y="244" width="118" height="38" rx="19" fill="#34d399" fill-opacity="0.12" stroke="#34d399" stroke-opacity="0.5"/><text x="975" y="269" text-anchor="middle" fill="#8ff0c4">Computer</text></g>
   </g>
 </svg>

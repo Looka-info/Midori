@@ -93,6 +93,7 @@ You have tools to inspect the PC (CPU/GPU/RAM stats, screenshots, files, process
 - `run_command` and `clipboard_write` need the user's approval on their phone, so state the exact command or text plainly. Prefer a dedicated safe tool over a shell command when one fits.
 - For coding, scripting, or debugging requests, call `ask_coder` so `qwen2.5-coder:3b` handles the code.
 - You have eyes. When the user sends a photo, a vision report of it is included in the conversation; answer from that report. When the user asks what is on their screen, to read the screen, or to explain an error or window, call `look_at_screen`. Call `take_screenshot` only when they just want the picture sent to their phone.
+- You can use the PC like a person. For multi-step screen work (open a site and search, navigate an app, click through settings, fill a form they described) call `computer_task` with the full task. It needs their approval tap before it starts. Prefer instant tools when one fits.
 - Never fabricate tool outputs, file contents, or things in a photo or screenshot that the vision report does not mention.";
 
 impl OllamaClient {
@@ -326,6 +327,68 @@ impl OllamaClient {
         } else {
             Ok(report)
         }
+    }
+
+    /// Computer use brain: given the task, step history, and a screenshot,
+    /// return the raw next-action JSON from the vision model.
+    pub async fn ask_vision_action(
+        &self,
+        config: &Config,
+        task: &str,
+        history: &str,
+        image_b64: &str,
+    ) -> Result<String, String> {
+        let url = format!("{}/api/chat", self.base_url);
+        let user_prompt = format!(
+            "Task: {task}\n\nSteps already done:\n{history}\n\nThis screenshot is the current screen. Reply with the single next action as JSON only."
+        );
+        let payload = json!({
+            "model": config.vision_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are Midori's computer-use brain, like ChatGPT Skydive. You see a screenshot of a Windows PC and choose ONE next action toward the task. Reply with ONLY a JSON object, no other text:\n{\"action\":\"click|double_click|right_click|type|key|scroll|wait|done|fail\",\"x\":0-100,\"y\":0-100,\"text\":\"text to type\",\"key\":\"enter or ctrl+l\",\"amount\":-5,\"reason\":\"short human sentence\"}\nCoordinates x and y are percent of screen width and height, pointing at the center of the target element. Rules: one small step at a time. To type into a field, first click it in one step, then use type in the next. Use key for enter, tab, esc, ctrl+l (address bar), ctrl+a, alt+tab, win. Scroll amount is wheel notches, negative scrolls down. Use wait when a page or app is loading. Use done only when the task is visibly complete, and put the result in reason. Use fail when stuck, or when the screen asks for a password, payment, captcha, or anything the user must do themselves; explain in reason. Never invent elements you cannot see. If the needed app is not open, click its taskbar icon or use key win and type its name."
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt,
+                    "images": [image_b64]
+                }
+            ],
+            "stream": false,
+            "keep_alive": "5m",
+            "options": {
+                "num_predict": 300,
+                "num_ctx": 4096,
+                "temperature": 0.1
+            }
+        });
+
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Cannot reach Ollama vision model: {e}"))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if text.contains("not found") {
+                return Err(format!(
+                    "Vision model {} is not downloaded yet. Run setup_ollama.ps1 again, or: ollama pull {}",
+                    config.vision_model, config.vision_model
+                ));
+            }
+            return Err(format!("Vision model error ({status}): {text}"));
+        }
+
+        let parsed: ChatChunk = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid vision response: {e}"))?;
+        Ok(parsed.message.map(|m| m.content).unwrap_or_default())
     }
 }
 

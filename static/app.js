@@ -122,6 +122,7 @@ function showEmptyState() {
       <button class="chip" data-action="talk">Talk to Midori</button>
       <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
       <button class="chip" data-prompt="What is on my PC screen right now?">What is on my screen?</button>
+      <button class="chip" data-prompt="Use my PC: open the browser and search for today's biggest AI news">Use my PC for me</button>
       <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot my PC</button>
       <button class="chip" data-prompt="List top running processes">Running apps</button>
       <button class="chip" data-prompt="Pause or play my music">Pause music</button>
@@ -169,7 +170,7 @@ function connectWs() {
       speak(`Approval needed. ${data.summary}`);
     } else if (data.type === "action_result") {
       endLive("Done");
-      appendMessage("assistant", data.result, "system", null);
+      appendMessage("assistant", data.result, "system", data.image_url || null);
       speakReply(data.result);
     } else if (data.type === "error") {
       endLive("Stopped");
@@ -258,7 +259,7 @@ function addStep(text, stage) {
   }
   const step = document.createElement("div");
   step.className = "step active";
-  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : stage === "vision" ? "◉" : "✦";
+  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : stage === "vision" ? "◉" : stage === "computer" ? "⌖" : "✦";
   step.innerHTML = `<span class="step-icon">${icon}</span><span></span>`;
   step.lastElementChild.textContent = text;
   live.steps.appendChild(step);
