@@ -8,6 +8,7 @@ use crate::skydive::{
     clear_annotation, clear_overlay, cursor_pos, frame_signature, is_sensitive_action,
     show_session_banner, spawn_escape_watcher, SkydiveControl, SkydiveSpeed,
 };
+use crate::update::{self, UpdateInfo, CURRENT_VERSION};
 use crate::tools::{
     computer_action, execute_tool, list_ui_controls, requires_approval, risk_level,
     summarize_action, web_search_async, RiskLevel,
@@ -37,6 +38,8 @@ pub struct AppState {
     pub ollama: OllamaClient,
     pub events_tx: broadcast::Sender<Value>,
     pub skydive: Arc<SkydiveControl>,
+    /// Last background update check result, shown in status and UI.
+    pub update_info: Arc<std::sync::RwLock<Option<UpdateInfo>>>,
 }
 
 type WsOut = mpsc::UnboundedSender<Value>;
@@ -117,6 +120,9 @@ enum WsClientMsg {
 
 #[derive(Serialize)]
 struct StatusResp {
+    version: String,
+    update_available: bool,
+    latest_version: Option<String>,
     online: bool,
     trusted_full_access: bool,
     skydive_speed: String,
@@ -140,6 +146,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/auth/check", get(auth_check))
         .route("/api/status", get(status))
+        .route("/api/update/check", get(update_check))
+        .route("/api/update/apply", post(update_apply))
         .route(
             "/api/settings/trusted-full-access",
             post(set_trusted_full_access),
@@ -235,7 +243,17 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
     }
     let health = state.ollama.health().await;
+    let (update_available, latest_version) = match state.update_info.read() {
+        Ok(guard) => match guard.as_ref() {
+            Some(info) => (info.update_available, Some(info.latest.clone())),
+            None => (false, None),
+        },
+        Err(_) => (false, None),
+    };
     Json(StatusResp {
+        version: CURRENT_VERSION.to_string(),
+        update_available,
+        latest_version,
         online: health.online,
         trusted_full_access: trusted_full_access(&state),
         skydive_speed: skydive_speed(&state).as_str().to_string(),
@@ -246,6 +264,78 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
         vision_model: state.config.vision_model.clone(),
     })
     .into_response()
+}
+
+
+/// Check GitHub Releases for a newer Midori. Auth required, like
+/// every other endpoint that reveals or changes PC state.
+async fn update_check(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    if state.config.disable_update_check {
+        return Json(json!({
+            "current": CURRENT_VERSION,
+            "latest": CURRENT_VERSION,
+            "update_available": false,
+            "disabled": true,
+            "release_url": "",
+            "notes": "Update checks are off (MIDORI_DISABLE_UPDATE_CHECK)."
+        }))
+        .into_response();
+    }
+    match update::check_latest(&state.config.update_repo).await {
+        Ok(info) => {
+            if let Ok(mut guard) = state.update_info.write() {
+                *guard = Some(info.clone());
+            }
+            Json(json!({
+                "current": info.current,
+                "latest": info.latest,
+                "update_available": info.update_available,
+                "release_url": info.release_url,
+                "notes": info.notes,
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+/// Download, verify and stage the update, then exit so the detached
+/// updater script can swap files and relaunch Midori. The owner's
+/// .env and data folder are preserved by the updater script.
+async fn update_apply(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    if state.skydive.is_active() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "A Skydive session is running. Stop it before updating." })),
+        )
+            .into_response();
+    }
+    match update::apply_update(&state.config.update_repo, &state.config.data_dir).await {
+        Ok(message) => {
+            tracing::warn!("Auto-update staged, exiting for the updater: {message}");
+            // Give this response time to reach the phone, then exit.
+            // The updater script waits for this PID, swaps the files,
+            // and relaunches midori.exe from the install folder.
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                std::process::exit(0);
+            });
+            Json(json!({ "ok": true, "message": message })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 /// Trusted full-access mode: the owner has pre-approved risky PC actions,

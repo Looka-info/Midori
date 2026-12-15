@@ -160,6 +160,10 @@ button:focus-visible, textarea:focus-visible, input:focus-visible {
   color: #1a0d00; border-color: #f59e0b; background: #f59e0b;
 }
 .mode-tab.speed.on .tab-dot { background: #1a0d00; }
+.mode-tab.update {
+  color: #04150c; border-color: #34d399; background: #34d399;
+}
+.mode-tab.update .tab-dot { background: #04150c; }
 
 /* Skydive steer bar and session replay */
 .steer-bar {

@@ -6,6 +6,7 @@ mod server;
 mod skydive;
 mod tools;
 mod tray;
+mod update;
 
 use chrono::Utc;
 use config::Config;
@@ -33,7 +34,10 @@ fn main() {
         .parse()
         .expect("valid host:port");
 
-    tracing::info!("Midori starting on http://{addr}");
+    tracing::info!(
+        "Midori {} starting on http://{addr}",
+        update::CURRENT_VERSION
+    );
     tracing::info!(
         "Chat model: {} | Coder model: {}",
         cfg.chat_model,
@@ -54,6 +58,7 @@ fn main() {
         ollama,
         events_tx,
         skydive: Arc::new(skydive::SkydiveControl::new()),
+        update_info: Arc::new(std::sync::RwLock::new(None)),
     });
 
     // Run Tokio + Axum server + reminder ticker on a background thread
@@ -85,6 +90,37 @@ fn main() {
                     }
                 }
             });
+
+            // One silent update check shortly after startup. Failure
+            // (offline, no release yet) is ignored; the UPDATE button
+            // simply stays hidden.
+            if !server_state.config.disable_update_check {
+                let update_state = server_state.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                    if let Ok(info) =
+                        update::check_latest(&update_state.config.update_repo).await
+                    {
+                        if info.update_available {
+                            tracing::info!(
+                                "Midori update available: {} (current {})",
+                                info.latest,
+                                info.current
+                            );
+                            let _ = update_state.events_tx.send(json!({
+                                "type": "update_available",
+                                "current": info.current,
+                                "latest": info.latest,
+                                "release_url": info.release_url,
+                                "notes": info.notes,
+                            }));
+                        }
+                        if let Ok(mut guard) = update_state.update_info.write() {
+                            *guard = Some(info);
+                        }
+                    }
+                });
+            }
 
             let app = build_router(server_state);
             let listener = tokio::net::TcpListener::bind(addr)

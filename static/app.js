@@ -29,6 +29,10 @@ const sessionsBtn = document.getElementById("sessions-btn");
 const sessionsPanel = document.getElementById("sessions-panel");
 const steerBar = document.getElementById("steer-bar");
 const steerInput = document.getElementById("steer-input");
+const updateBtn = document.getElementById("update-btn");
+const modeMeta = document.getElementById("mode-meta");
+let currentVersion = "";
+let pendingUpdate = null; // { latest, notes, release_url }
 let skydiveSpeed = "default";
 const composerHint = document.getElementById("composer-hint");
 const DEFAULT_HINT = composerHint.textContent;
@@ -107,6 +111,13 @@ async function refreshStatus() {
     statusPill.className = `status-text ${data.online ? "online" : "offline"}`;
     renderTrusted(!!data.trusted_full_access);
     renderSpeed(data.skydive_speed || "default");
+    if (data.version) {
+      currentVersion = data.version;
+      modeMeta.textContent = `LOCAL GPU \u00B7 NO CLOUD \u00B7 v${data.version}`;
+    }
+    if (data.update_available && data.latest_version) {
+      renderUpdate({ latest: data.latest_version, notes: pendingUpdate?.notes || "", release_url: pendingUpdate?.release_url || "" });
+    }
     if (data.skydive_active) showSteerBar(true);
   } catch {
     statusPill.textContent = "Cannot reach your PC";
@@ -424,6 +435,72 @@ function removeEmptyState() {
   document.getElementById("empty-state")?.remove();
 }
 
+
+/* ---------- Auto-update ---------- */
+
+function renderUpdate(info) {
+  if (!info || !info.latest) return;
+  pendingUpdate = info;
+  updateBtn.classList.remove("hidden");
+  updateBtn.innerHTML = `<span class="tab-dot"></span>UPDATE v${info.latest}`;
+}
+
+updateBtn.addEventListener("click", async () => {
+  let info = pendingUpdate;
+  try {
+    const res = await fetch("/api/update/check");
+    if (res.ok) {
+      const data = await res.json();
+      if (!data.update_available) {
+        updateBtn.classList.add("hidden");
+        appendMessage("assistant", `Midori ${data.current} is already the latest release.`, "system", null);
+        return;
+      }
+      info = data;
+      renderUpdate(data);
+    }
+  } catch { /* fall through with the last known info */ }
+  const notes = (info?.notes || "").trim().slice(0, 600);
+  if (!confirm(
+    `Update Midori ${currentVersion ? "v" + currentVersion + " " : ""}to v${info.latest}?\n\n` +
+    (notes ? notes + "\n\n" : "") +
+    "She downloads the release, verifies its checksum, restarts herself, and keeps your .env and data untouched."
+  )) return;
+  updateBtn.disabled = true;
+  updateBtn.innerHTML = `<span class="tab-dot"></span>UPDATING...`;
+  try {
+    const res = await fetch("/api/update/apply", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Update failed to start.");
+    appendMessage("assistant", data.message || "Updating. Midori will restart in a few seconds.", "system", null);
+    pollForRestart();
+  } catch (err) {
+    updateBtn.disabled = false;
+    renderUpdate(info);
+    appendMessage("assistant", `Update did not start: ${err.message}`, "error", null);
+  }
+});
+
+function pollForRestart() {
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    if (Date.now() - started > 120000) {
+      clearInterval(timer);
+      appendMessage("assistant", "Still waiting for Midori to come back. Check the tray icon on your PC, or look at data/updates/update.log.", "error", null);
+      return;
+    }
+    try {
+      const res = await fetch("/api/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.version && data.version !== currentVersion) {
+        clearInterval(timer);
+        location.reload();
+      }
+    } catch { /* server is restarting, keep polling */ }
+  }, 3000);
+}
+
 /* ---------- WebSocket ---------- */
 
 function connectWs() {
@@ -452,6 +529,9 @@ function connectWs() {
       endLive("Stopped");
     } else if (data.type === "trusted_full_access") {
       renderTrusted(!!data.enabled);
+    } else if (data.type === "update_available") {
+      renderUpdate(data);
+      appendMessage("assistant", `Midori ${data.latest} is ready. Tap UPDATE when you want me to install it. Your settings and data stay untouched.`, "system", null);
     } else if (data.type === "skydive_speed") {
       renderSpeed(data.speed);
     } else if (data.type === "skydive_session") {

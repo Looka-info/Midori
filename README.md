@@ -22,7 +22,9 @@ account and no API key; only web searches leave your PC, when you ask for one.
 - [What she can do](#what-she-can-do)
 - [How it works](#how-it-works)
 - [Models](#models)
+- [Install](#install)
 - [Quick start](#quick-start)
+- [Auto-update](#auto-update)
 - [Chat UI](#chat-ui)
 - [Memory, web search, and reminders](#memory-web-search-and-reminders)
 - [Voice talk](#voice-talk)
@@ -58,6 +60,7 @@ account and no API key; only web searches leave your PC, when you ask for one.
 | 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
 | 🪂 **Skydive clone** | Live session with overlay banner, teach annotations, mid-task steering, mouse takeover, Esc twice to stop, speed modes, safety pause, session replay | Tap **SPEED** or **SESSIONS** |
 | 🔓 **Trusted full access** | Owner toggle that pre-approves risky PC actions: no approval taps, longer computer tasks, every action still logged | Tap **FULL ACCESS OFF** |
+| 📦 **Installer and auto-update** | One-click Windows installer, one-line install script, checksum-verified in-app updates that keep your settings and data | Tap **UPDATE** when it appears |
 | 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
 
 ## How it works
@@ -131,7 +134,74 @@ Models are stored on `G:\OllamaModels`
 [Configuration](#configuration). The chat model stays abliterated unless you
 change it yourself.
 
-## Quick start
+## Install
+
+No Rust needed. Pick one:
+
+**Installer (easiest).** Download `Midori-Setup-<version>.exe` from the
+[latest release](https://github.com/Looka-info/Midori/releases/latest) and
+run it. Per-user install to `%LOCALAPPDATA%\Midori`, no admin. It offers a
+Start Menu shortcut, optional desktop shortcut, optional Start with
+Windows, and can run the Ollama model setup for you. Upgrading never
+overwrites your `.env` or `data` folder.
+
+**One-liner.** Open PowerShell and run:
+
+```powershell
+irm https://raw.githubusercontent.com/Looka-info/Midori/main/install.ps1 | iex
+```
+
+It downloads the latest release, verifies the SHA256 checksum, installs to
+the same folder, preserves your `.env` and `data`, sets up Ollama and her
+models, and launches her. Run it as a file to pass `-StartWithWindows` or
+`-SkipOllama`.
+
+**Zip.** Download `Midori-<version>-windows-x64.zip` from the release,
+extract it anywhere, copy `.env.example` to `.env`, set your PIN, run
+`setup_ollama.ps1` once, then start `midori.exe`.
+
+Then open `http://localhost:8420` on the PC, or `http://<YOUR-PC-IP>:8420`
+on your phone over the same Wi-Fi or Tailscale, and unlock with your PIN.
+Change `MIDORI_PIN` in `.env` from the default `4242`.
+
+> Honest notes: the first release exists only after a `v*` tag is pushed
+> (see [Releasing](#releasing-for-the-owner)). The installer and exe are
+> not code-signed yet, so Windows SmartScreen may warn on first run.
+> Choose **More info**, then **Run anyway**, only for files downloaded
+> from this repo, and check them against `SHA256SUMS.txt` if you want
+> proof they are intact.
+
+## Auto-update
+
+Midori checks GitHub Releases once, about 20 seconds after startup. When a
+newer version exists, an **UPDATE** button appears in the app with the
+release notes. Tap it and she downloads the Windows zip, verifies its
+SHA256 against the release `SHA256SUMS.txt`, stages it, restarts herself,
+and swaps the files. Your `.env`, chats, memories, reminders and settings
+in `data` are never touched, and the previous exe is kept as
+`midori.exe.bak`. The log lives at `data/updates/update.log`. Dev builds
+running from `target/debug` refuse to self-update. Set
+`MIDORI_DISABLE_UPDATE_CHECK=1` to turn the check off, or
+`MIDORI_UPDATE_REPO=owner/repo` to point it at a fork.
+
+### Releasing (for the owner)
+
+Releases are built by GitHub Actions on Windows: tests, release build,
+Inno Setup installer, zip, and checksums, published to GitHub Releases.
+
+```powershell
+# bump version in Cargo.toml first, then:
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Watch the **Release** workflow in the Actions tab. When it finishes, the
+installer, zip and `SHA256SUMS.txt` are on the Releases page, and every
+installed Midori will offer the update. CI also runs `cargo check`,
+`cargo test` and a JS syntax check on every push and pull request to
+`main`, so the unit tests finally execute on real Windows.
+
+## Quick start (build from source)
 
 1. Run the setup script. It installs Ollama if needed and pulls all three
    models to `G:\OllamaModels`:
@@ -391,6 +461,8 @@ PIN, which you should change.
 | `MIDORI_VISION_MODEL` | `qwen2.5vl:3b` | Her eyes |
 | `MIDORI_TRUSTED_FULL_ACCESS` | `false` | Starting value for trusted full-access mode; the in-app toggle overrides it once used |
 | `MIDORI_SKYDIVE_SPEED` | `default` | Starting Skydive speed mode, `default` or `fastest`; the SPEED toggle overrides it once used |
+| `MIDORI_UPDATE_REPO` | `Looka-info/Midori` | GitHub repo (owner/repo) auto-update checks for releases |
+| `MIDORI_DISABLE_UPDATE_CHECK` | `false` | Set to `1` to turn the background update check off |
 
 ## Safety model
 
@@ -415,7 +487,15 @@ PIN, which you should change.
 
 ```text
 Midori/
+├── install.ps1           # One-line installer: download, verify, install, launch
 ├── setup_ollama.ps1      # Install Ollama, pull chat + coder + vision models
+├── installer/
+│   └── midori.iss        # Inno Setup installer (per-user, preserves .env and data)
+├── scripts/
+│   └── package.ps1       # Build release zip, installer and SHA256SUMS.txt
+├── .github/workflows/
+│   ├── ci.yml            # Windows cargo check + test + JS check on push and PR
+│   └── release.yml       # Tag v* to build and publish a GitHub Release
 ├── .env.example          # PIN, port, and model settings
 ├── docs/
 │   ├── banner.svg        # README banner
@@ -428,6 +508,7 @@ Midori/
 │   ├── tools.rs          # PC tools, web search, risk levels, tool schemas
 │   ├── db.rs             # SQLite chats, messages, memories, reminders, approvals
 │   ├── auth.rs           # PIN sessions
+│   ├── update.rs         # Auto-update: release check, checksum, staged swap
 │   └── config.rs         # .env loading and defaults
 └── static/
     ├── index.html        # Phone web app shell
@@ -449,6 +530,9 @@ Midori/
 | Build fails on screenshot crates | Build on Windows; the screenshot stack needs Windows libraries |
 | Reminder never spoke | Keep the app open and connected when it comes due; due reminders broadcast to connected clients only |
 | Auto start opens the wrong build | Turn **Start with Windows** off and on again from `target\release\midori.exe` |
+| SmartScreen warns on the installer | The exe is not code-signed yet. More info, then Run anyway, only for downloads from this repo |
+| UPDATE button never appears | No newer release is published yet, or `MIDORI_DISABLE_UPDATE_CHECK` is on. Check the Releases page |
+| Update failed mid-restart | Read `data/updates/update.log`. The old exe is kept as `midori.exe.bak` beside the new one |
 | Web search returns nothing | Check the PC internet connection; search uses DuckDuckGo HTML, no API key |
 
 ## Roadmap
@@ -467,6 +551,9 @@ Midori/
 - [x] Always on: auto start with Windows, tray icon
 - [x] Trusted full-access mode: owner pre-approval, audit log, 50-step computer use
 - [x] Full Skydive clone: live session, overlay annotations, steering, mouse takeover, Esc twice, speed modes, safety pause, session replay
+- [x] Installer: Inno Setup per-user install, one-line install.ps1, release zip
+- [x] Auto-update: GitHub Releases check, SHA256 verification, staged restart swap, .env and data preserved
+- [x] CI: Windows cargo check and test plus JS check on every push and PR
 
 ---
 
