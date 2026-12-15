@@ -405,6 +405,32 @@ button:focus-visible, textarea:focus-visible, input:focus-visible {
 .btn-send svg { width: 18px; height: 18px; }
 .btn-send:hover:not(:disabled) { opacity: 0.88; }
 .btn-send:disabled { opacity: 0.25; cursor: default; }
+.btn-stop {
+  flex: 0 0 auto; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 50%;
+  background: #ffffff; color: #0d0d0d; cursor: pointer;
+  display: grid; place-items: center; font-size: 0.78rem; line-height: 1;
+}
+.btn-stop:hover { opacity: 0.85; }
+.chats-panel {
+  max-width: 760px; width: calc(100% - 36px); margin: 10px auto 0;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 10px;
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 240px; overflow-y: auto;
+}
+.chat-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; border: 1px solid transparent;
+  background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+}
+.chat-item:hover { background: var(--surface-2); color: #ffffff; }
+.chat-item.active { background: var(--surface-2); border-color: #444444; color: #ffffff; }
+.chat-item-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.86rem; }
+.chat-del {
+  background: none; border: none; color: var(--faint); cursor: pointer;
+  padding: 2px 6px; font-size: 0.8rem; border-radius: 4px;
+}
+.chat-del:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
 .btn-mic, .btn-photo {
   flex: 0 0 auto; width: 36px; height: 36px; border-radius: 50%;
   background: transparent; color: var(--muted);

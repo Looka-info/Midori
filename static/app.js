@@ -9,6 +9,11 @@ const chatColumn = document.getElementById("chat-column");
 const chatForm = document.getElementById("chat-form");
 const msgInput = document.getElementById("msg-input");
 const sendBtn = document.getElementById("send-btn");
+const stopBtn = document.getElementById("stop-btn");
+const chatsBtn = document.getElementById("chats-btn");
+const newChatBtn = document.getElementById("new-chat-btn");
+const chatsPanel = document.getElementById("chats-panel");
+let currentChatId = localStorage.getItem("midori_chat_id") || "default";
 const micBtn = document.getElementById("mic-btn");
 const photoBtn = document.getElementById("photo-btn");
 const photoInput = document.getElementById("photo-input");
@@ -68,7 +73,7 @@ document.getElementById("clear-btn").addEventListener("click", async () => {
   voiceSession = false;
   stopSpeaking();
   recognition?.abort();
-  await fetch("/api/clear", { method: "POST" });
+  await fetch(`/api/clear?chat_id=${encodeURIComponent(currentChatId)}`, { method: "POST" });
   endLive("Cleared");
   chatColumn.innerHTML = "";
   showEmptyState();
@@ -77,7 +82,7 @@ document.getElementById("clear-btn").addEventListener("click", async () => {
 async function showApp() {
   loginScreen.classList.add("hidden");
   appScreen.classList.remove("hidden");
-  await Promise.all([refreshStatus(), loadHistory()]);
+  await Promise.all([refreshStatus(), loadChats(), loadHistory()]);
   connectWs();
   msgInput.focus();
 }
@@ -97,8 +102,96 @@ async function refreshStatus() {
   }
 }
 
+async function loadChats() {
+  try {
+    const res = await fetch("/api/chats");
+    if (!res.ok) return;
+    const data = await res.json();
+    const chats = data.chats || [];
+    if (chats.length && !chats.some((c) => c.id === currentChatId)) {
+      currentChatId = chats[0].id;
+      localStorage.setItem("midori_chat_id", currentChatId);
+    }
+    chatsPanel.innerHTML = "";
+    for (const c of chats) {
+      const row = document.createElement("div");
+      row.className = `chat-item${c.id === currentChatId ? " active" : ""}`;
+      const title = document.createElement("span");
+      title.className = "chat-item-title";
+      title.textContent = c.title || "New chat";
+      row.appendChild(title);
+      row.addEventListener("click", () => switchChat(c.id));
+      if (chats.length > 1) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "chat-del";
+        del.textContent = "✕";
+        del.title = "Delete chat";
+        del.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteChat(c.id);
+        });
+        row.appendChild(del);
+      }
+      chatsPanel.appendChild(row);
+    }
+  } catch {}
+}
+
+async function createNewChat() {
+  const res = await fetch("/api/chats", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "New chat" }),
+  });
+  if (!res.ok) return;
+  const data = await res.json();
+  if (data.chat) {
+    currentChatId = data.chat.id;
+    localStorage.setItem("midori_chat_id", currentChatId);
+    chatsPanel.classList.add("hidden");
+    chatsBtn.setAttribute("aria-expanded", "false");
+    await Promise.all([loadChats(), loadHistory()]);
+    msgInput.focus();
+  }
+}
+
+async function switchChat(id) {
+  if (id === currentChatId) {
+    chatsPanel.classList.add("hidden");
+    chatsBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  currentChatId = id;
+  localStorage.setItem("midori_chat_id", currentChatId);
+  chatsPanel.classList.add("hidden");
+  chatsBtn.setAttribute("aria-expanded", "false");
+  await Promise.all([loadChats(), loadHistory()]);
+}
+
+async function deleteChat(id) {
+  await fetch(`/api/chats/${encodeURIComponent(id)}/delete`, { method: "POST" });
+  if (id === currentChatId) {
+    currentChatId = "default";
+    localStorage.setItem("midori_chat_id", currentChatId);
+  }
+  await Promise.all([loadChats(), loadHistory()]);
+}
+
+chatsBtn.addEventListener("click", () => {
+  const open = chatsPanel.classList.toggle("hidden") === false;
+  chatsBtn.setAttribute("aria-expanded", String(open));
+  if (open) loadChats();
+});
+newChatBtn.addEventListener("click", createNewChat);
+stopBtn.addEventListener("click", () => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "stop" }));
+  }
+});
+
 async function loadHistory() {
-  const res = await fetch("/api/history");
+  const res = await fetch(`/api/history?chat_id=${encodeURIComponent(currentChatId)}`);
   chatColumn.innerHTML = "";
   if (!res.ok) return showEmptyState();
   const data = await res.json();
@@ -164,6 +257,13 @@ function connectWs() {
       appendAnswerDelta(data.text);
     } else if (data.type === "message") {
       finishLiveMessage(data);
+      loadChats();
+    } else if (data.type === "stopped") {
+      endLive("Stopped");
+    } else if (data.type === "reminder_due") {
+      const msg = `**Reminder:** ${data.text}`;
+      appendMessage("assistant", msg, "reminder", null);
+      speak(`Reminder: ${data.text}`, { force: true });
     } else if (data.type === "approval_required") {
       endLive("Waiting for your approval");
       appendApprovalCard(data);
@@ -252,6 +352,8 @@ function startLiveTurn() {
   live.timer = setInterval(() => {
     if (live) live.time.textContent = `${((performance.now() - live.started) / 1000).toFixed(1)}s`;
   }, 100);
+  sendBtn.classList.add("hidden");
+  stopBtn.classList.remove("hidden");
   scrollToBottom();
   return live;
 }
@@ -330,6 +432,8 @@ function finishLiveMessage(data) {
   if (data.image_url) turn.answer.appendChild(makeImage(data.image_url));
   addMeta(turn.meta, data.model, data.content || turn.answerRaw);
   live = null;
+  stopBtn.classList.add("hidden");
+  sendBtn.classList.remove("hidden");
   scrollToBottom();
   speakReply(data.content || turn.answerRaw);
 }
@@ -342,6 +446,8 @@ function endLive(label) {
   live.head.querySelector(".thinking-dot").classList.add("done");
   if (!live.answerRaw) live.answer.remove();
   live = null;
+  stopBtn.classList.add("hidden");
+  sendBtn.classList.remove("hidden");
 }
 
 /* ---------- Messages ---------- */
@@ -413,6 +519,21 @@ function addMeta(meta, model, text) {
     listenBtn.textContent = "Listen";
     listenBtn.onclick = () => speak(text, { force: true });
     meta.appendChild(listenBtn);
+    const regenBtn = document.createElement("button");
+    regenBtn.type = "button";
+    regenBtn.className = "copy-btn";
+    regenBtn.textContent = "Regenerate";
+    regenBtn.onclick = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      stopSpeaking();
+      const turns = chatColumn.querySelectorAll(".assistant-turn");
+      const lastTurn = turns[turns.length - 1];
+      if (lastTurn) lastTurn.remove();
+      startLiveTurn();
+      addStep("Regenerating reply", "thinking");
+      ws.send(JSON.stringify({ type: "regenerate", chat_id: currentChatId }));
+    };
+    meta.appendChild(regenBtn);
   }
 }
 
@@ -709,7 +830,7 @@ function sendPrompt(text, fromVoice = false) {
   appendMessage("user", trimmed || "What is in this photo?", null, photo ? photo.dataUrl : null);
   startLiveTurn();
   addStep(photo ? "Looking at your photo" : "Midori is thinking", photo ? "vision" : "thinking");
-  ws.send(JSON.stringify({ type: "chat", text: trimmed, image: photo ? photo.b64 : null }));
+  ws.send(JSON.stringify({ type: "chat", chat_id: currentChatId, text: trimmed, image: photo ? photo.b64 : null }));
 }
 
 /* ---------- Photo sending (her eyes) ---------- */
@@ -817,6 +938,7 @@ secStart.addEventListener("click", () => {
   secStart.disabled = true;
   ws.send(JSON.stringify({
     type: "security_scan",
+    chat_id: currentChatId,
     target,
     objective: secObjective.value.trim(),
     authorized: true,

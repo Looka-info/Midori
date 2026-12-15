@@ -4,21 +4,25 @@ use crate::db::Database;
 use crate::llm::{
     base64_decode, base64_encode, OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT,
 };
-use crate::tools::{computer_action, execute_tool, risk_level, summarize_action, RiskLevel};
+use crate::tools::{
+    computer_action, execute_tool, risk_level, summarize_action, web_search_async, RiskLevel,
+};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Path as AxumPath, Query, State,
     },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json},
     routing::{get, post},
     Router,
 };
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc};
 use tower_http::services::ServeDir;
 
 #[derive(Clone)]
@@ -26,7 +30,10 @@ pub struct AppState {
     pub config: Config,
     pub db: Database,
     pub ollama: OllamaClient,
+    pub events_tx: broadcast::Sender<Value>,
 }
+
+type WsOut = mpsc::UnboundedSender<Value>;
 
 #[derive(Deserialize)]
 struct LoginReq {
@@ -34,19 +41,51 @@ struct LoginReq {
 }
 
 #[derive(Deserialize)]
+struct ChatQuery {
+    #[serde(default = "default_chat_id")]
+    chat_id: String,
+}
+
+fn default_chat_id() -> String {
+    "default".to_string()
+}
+
+#[derive(Deserialize)]
+struct CreateChatReq {
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct RenameChatReq {
+    title: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type")]
 enum WsClientMsg {
     #[serde(rename = "chat")]
     Chat {
+        #[serde(default = "default_chat_id")]
+        chat_id: String,
         text: String,
         /// Optional photo from the phone, raw base64 JPEG (no data URL).
         #[serde(default)]
         image: Option<String>,
     },
+    #[serde(rename = "stop")]
+    Stop,
+    #[serde(rename = "regenerate")]
+    Regenerate {
+        #[serde(default = "default_chat_id")]
+        chat_id: String,
+    },
     #[serde(rename = "approval")]
     Approval { action_id: String, approved: bool },
     #[serde(rename = "security_scan")]
     SecurityScan {
+        #[serde(default = "default_chat_id")]
+        chat_id: String,
         target: String,
         #[serde(default)]
         objective: String,
@@ -76,6 +115,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/auth/check", get(auth_check))
         .route("/api/status", get(status))
+        .route("/api/chats", get(list_chats).post(create_chat))
+        .route("/api/chats/{id}/rename", post(rename_chat))
+        .route("/api/chats/{id}/delete", post(delete_chat))
+        .route("/api/memories", get(list_memories))
+        .route("/api/memories/{id}/delete", post(delete_memory))
+        .route("/api/reminders", get(list_reminders_api))
+        .route("/api/reminders/{id}/delete", post(delete_reminder_api))
         .route("/api/history", get(history))
         .route("/api/clear", post(clear_history))
         .route("/ws/chat", get(ws_handler))
@@ -164,11 +210,113 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
     .into_response()
 }
 
-async fn history(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+async fn list_chats(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
     if !is_authorized(&headers, &state.config.secret) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
     }
-    match state.db.recent_messages(60) {
+    match state.db.list_chats() {
+        Ok(chats) => Json(json!({ "chats": chats })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn create_chat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateChatReq>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    let id = format!("chat-{}", uuid::Uuid::new_v4());
+    match state.db.create_chat(&id, &body.title) {
+        Ok(chat) => Json(json!({ "chat": chat })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn rename_chat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RenameChatReq>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.rename_chat(&id, &body.title) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn delete_chat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.delete_chat(&id) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn list_memories(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.list_memories(50) {
+        Ok(memories) => Json(json!({ "memories": memories })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn delete_memory(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<i64>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    let _ = state.db.delete_memory_matching(&id.to_string());
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn list_reminders_api(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.list_reminders() {
+        Ok(reminders) => Json(json!({ "reminders": reminders })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn delete_reminder_api(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<i64>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    let _ = state.db.delete_reminder(id);
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<ChatQuery>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.recent_messages_for_chat(&q.chat_id, 60) {
         Ok(messages) => Json(json!({ "messages": messages })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -178,11 +326,15 @@ async fn history(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl
     }
 }
 
-async fn clear_history(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+async fn clear_history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<ChatQuery>,
+) -> impl IntoResponse {
     if !is_authorized(&headers, &state.config.secret) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
     }
-    let _ = state.db.clear_messages();
+    let _ = state.db.clear_messages_for_chat(&q.chat_id);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -197,14 +349,11 @@ async fn ws_handler(
     ws.on_upgrade(|socket| handle_socket(socket, state))
 }
 
-async fn send_json(sender: &mut futures_util::stream::SplitSink<WebSocket, Message>, val: Value) {
-    let _ = sender.send(Message::Text(val.to_string().into())).await;
+async fn send_json(sender: &WsOut, val: Value) {
+    let _ = sender.send(val);
 }
 
-async fn send_stream_event(
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    event: StreamEvent,
-) {
+async fn send_stream_event(sender: &WsOut, event: StreamEvent) {
     match event {
         StreamEvent::ThinkDelta(text) => {
             send_json(sender, json!({ "type": "thinking_delta", "text": text })).await;
@@ -216,35 +365,65 @@ async fn send_stream_event(
 }
 
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
-    let (mut sender, mut receiver) = socket.split();
+    let (mut ws_sink, mut receiver) = socket.split();
+    let (ws_tx, mut ws_rx) = mpsc::unbounded_channel::<Value>();
+    let mut events_rx = state.events_tx.subscribe();
+
+    let writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(val) = ws_rx.recv() => {
+                    if ws_sink.send(Message::Text(val.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(evt) = events_rx.recv() => {
+                    if ws_sink.send(Message::Text(evt.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+
+    let mut active_turn: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(Ok(msg)) = receiver.next().await {
         let Message::Text(raw) = msg else {
             continue;
         };
         let Ok(parsed) = serde_json::from_str::<WsClientMsg>(&raw) else {
-            send_json(&mut sender, json!({ "type": "error", "text": "Invalid message format" })).await;
+            send_json(&ws_tx, json!({ "type": "error", "text": "Invalid message format" })).await;
             continue;
         };
 
         match parsed {
-            WsClientMsg::Chat { text, image } => {
+            WsClientMsg::Stop => {
+                if let Some(h) = active_turn.take() {
+                    h.abort();
+                    send_json(&ws_tx, json!({ "type": "stopped" })).await;
+                }
+            }
+            WsClientMsg::Chat { chat_id, text, image } => {
+                if let Some(h) = active_turn.take() {
+                    h.abort();
+                }
                 let trimmed = text.trim();
                 let image = image.filter(|i| !i.trim().is_empty());
                 if trimmed.is_empty() && image.is_none() {
                     continue;
                 }
                 let user_text = if trimmed.is_empty() {
-                    "What is in this photo?"
+                    "What is in this photo?".to_string()
                 } else {
-                    trimmed
+                    trimmed.to_string()
                 };
-                // Save the photo so it stays in chat history.
                 let mut image_url: Option<String> = None;
                 if let Some(b64) = &image {
                     if b64.len() > 12_000_000 {
                         send_json(
-                            &mut sender,
+                            &ws_tx,
                             json!({ "type": "error", "text": "That photo is too large. Try a smaller one." }),
                         )
                         .await;
@@ -259,39 +438,66 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             }
                         }
                         Err(e) => {
-                            send_json(&mut sender, json!({ "type": "error", "text": e })).await;
+                            send_json(&ws_tx, json!({ "type": "error", "text": e })).await;
                             continue;
                         }
                     }
                 }
                 let _ = state
                     .db
-                    .add_message("user", user_text, None, image_url.as_deref());
-                run_chat_turn(&state, &mut sender, user_text, image.as_deref()).await;
+                    .add_message_in_chat(&chat_id, "user", &user_text, None, image_url.as_deref());
+                let _ = state.db.maybe_auto_title_chat(&chat_id, &user_text);
+
+                let st = state.clone();
+                let tx = ws_tx.clone();
+                active_turn = Some(tokio::spawn(async move {
+                    run_chat_turn(&st, &tx, &chat_id, &user_text, image.as_deref()).await;
+                }));
+            }
+            WsClientMsg::Regenerate { chat_id } => {
+                if let Some(h) = active_turn.take() {
+                    h.abort();
+                }
+                match state.db.prepare_regenerate(&chat_id) {
+                    Ok(Some(last_user)) => {
+                        let st = state.clone();
+                        let tx = ws_tx.clone();
+                        active_turn = Some(tokio::spawn(async move {
+                            run_chat_turn(&st, &tx, &chat_id, &last_user.content, None).await;
+                        }));
+                    }
+                    Ok(None) => {
+                        send_json(&ws_tx, json!({ "type": "error", "text": "Nothing to regenerate yet." })).await;
+                    }
+                    Err(e) => {
+                        send_json(&ws_tx, json!({ "type": "error", "text": e.to_string() })).await;
+                    }
+                }
             }
             WsClientMsg::Approval { action_id, approved } => {
-                handle_approval(&state, &mut sender, &action_id, approved).await;
+                handle_approval(&state, &ws_tx, &action_id, approved).await;
             }
             WsClientMsg::SecurityScan {
+                chat_id,
                 target,
                 objective,
                 authorized,
             } => {
                 if !authorized {
                     send_json(
-                        &mut sender,
+                        &ws_tx,
                         json!({ "type": "error", "text": "Security mode needs your authorization confirmation: only scan targets you own or are authorized to test." }),
                     )
                     .await;
                     continue;
                 }
                 let label = format!("Security scan: {target}");
-                let _ = state.db.add_message("user", &label, None, None);
+                let _ = state.db.add_message_in_chat(&chat_id, "user", &label, None, None);
                 let (result, ok) =
-                    run_security_scan(&state, &mut sender, &target, &objective).await;
-                let _ = state.db.add_message("assistant", &result, Some("system"), None);
+                    run_security_scan(&state, &ws_tx, &target, &objective).await;
+                let _ = state.db.add_message_in_chat(&chat_id, "assistant", &result, Some("system"), None);
                 send_json(
-                    &mut sender,
+                    &ws_tx,
                     json!({
                         "type": "security_result",
                         "status": if ok { "executed" } else { "failed" },
@@ -302,22 +508,38 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             }
         }
     }
+
+    if let Some(h) = active_turn.take() {
+        h.abort();
+    }
+    writer.abort();
 }
 
 async fn run_chat_turn(
     state: &Arc<AppState>,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    sender: &WsOut,
+    chat_id: &str,
     user_text: &str,
     image_b64: Option<&str>,
 ) {
+    let mut system_prompt = MIDORI_SYSTEM_PROMPT.to_string();
+    if let Ok(memories) = state.db.list_memories(30) {
+        if !memories.is_empty() {
+            system_prompt.push_str("\n\n[Long-term memory across chats]\n");
+            for m in memories {
+                system_prompt.push_str(&format!("- (#{}) {}\n", m.id, m.content));
+            }
+        }
+    }
+
     let mut llm_messages = vec![OllamaMessage {
         role: "system".to_string(),
-        content: MIDORI_SYSTEM_PROMPT.to_string(),
+        content: system_prompt,
         tool_calls: None,
         images: None,
     }];
 
-    if let Ok(history) = state.db.recent_messages(10) {
+    if let Ok(history) = state.db.recent_messages_for_chat(chat_id, 14) {
         for m in history {
             llm_messages.push(OllamaMessage {
                 role: m.role,
@@ -402,7 +624,8 @@ async fn run_chat_turn(
         let tool_calls = reply.tool_calls.clone().unwrap_or_default();
         if tool_calls.is_empty() {
             let content = reply.content.trim().to_string();
-            let _ = state.db.add_message(
+            let _ = state.db.add_message_in_chat(
+                chat_id,
                 "assistant",
                 &content,
                 Some(&active_model),
@@ -412,6 +635,7 @@ async fn run_chat_turn(
                 sender,
                 json!({
                     "type": "message",
+                    "chat_id": chat_id,
                     "role": "assistant",
                     "content": content,
                     "model": active_model,
@@ -512,6 +736,65 @@ async fn run_chat_turn(
                     Ok(Err(e)) => format!("Tool error: {e}"),
                     Err(e) => format!("Task join error: {e}"),
                 }
+            } else if name == "web_search" {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                send_json(
+                    sender,
+                    json!({ "type": "status", "stage": "tool", "text": format!("Searching web: {query}") }),
+                )
+                .await;
+                web_search_async(&query).await
+            } else if name == "remember_fact" {
+                let fact = args.get("fact").and_then(|v| v.as_str()).unwrap_or("");
+                if fact.trim().is_empty() {
+                    "Cannot save an empty memory.".to_string()
+                } else {
+                    match state.db.add_memory(fact) {
+                        Ok(m) => format!("Saved to long-term memory (#{}): {}", m.id, m.content),
+                        Err(e) => format!("Memory error: {e}"),
+                    }
+                }
+            } else if name == "forget_fact" {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                match state.db.delete_memory_matching(query) {
+                    Ok(n) => format!("Removed {n} matching memory item(s)."),
+                    Err(e) => format!("Memory error: {e}"),
+                }
+            } else if name == "set_reminder" {
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("Timer done");
+                let secs = args.get("in_seconds").and_then(|v| v.as_i64()).unwrap_or(0);
+                let mins = args.get("in_minutes").and_then(|v| v.as_i64()).unwrap_or(0);
+                let due = if secs > 0 || mins > 0 {
+                    Some(Utc::now() + ChronoDuration::seconds(secs + mins * 60))
+                } else if let Some(iso) = args.get("at_iso").and_then(|v| v.as_str()) {
+                    DateTime::parse_from_rfc3339(iso).ok().map(|d| d.with_timezone(&Utc))
+                } else {
+                    None
+                };
+                match due {
+                    Some(dt) => match state.db.add_reminder(text, &dt.to_rfc3339()) {
+                        Ok(r) => format!("Reminder #{} set for {}: {}", r.id, r.due_at, r.text),
+                        Err(e) => format!("Reminder error: {e}"),
+                    },
+                    None => "Please provide in_seconds, in_minutes, or an RFC3339 at_iso timestamp.".to_string(),
+                }
+            } else if name == "list_reminders" {
+                match state.db.list_reminders() {
+                    Ok(list) if list.is_empty() => "No active reminders.".to_string(),
+                    Ok(list) => list
+                        .into_iter()
+                        .map(|r| format!("#{} [{}] {}", r.id, r.due_at, r.text))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    Err(e) => format!("Reminder error: {e}"),
+                }
+            } else if name == "cancel_reminder" {
+                let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                match state.db.delete_reminder(id) {
+                    Ok(n) if n > 0 => format!("Cancelled reminder #{id}."),
+                    Ok(_) => format!("No active reminder #{id} found."),
+                    Err(e) => format!("Reminder error: {e}"),
+                }
             } else {
                 send_json(
                     sender,
@@ -556,7 +839,7 @@ async fn run_chat_turn(
 
 async fn handle_approval(
     state: &Arc<AppState>,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    sender: &WsOut,
     action_id: &str,
     approved: bool,
 ) {
@@ -747,7 +1030,7 @@ async fn capture_screen_b64(state: &Arc<AppState>) -> Result<(String, Option<Str
 /// Returns (result text, final screenshot url, success).
 async fn run_computer_task(
     state: &Arc<AppState>,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    sender: &WsOut,
     task: &str,
 ) -> (String, Option<String>, bool) {
     const MAX_STEPS: usize = 15;
@@ -914,7 +1197,7 @@ mod computer_tests {
 
 async fn run_security_scan(
     state: &Arc<AppState>,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    sender: &WsOut,
     target_raw: &str,
     objective: &str,
 ) -> (String, bool) {

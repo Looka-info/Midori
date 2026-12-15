@@ -33,7 +33,13 @@ pub fn risk_level(tool_name: &str) -> RiskLevel {
         | "media_control"
         | "volume_control"
         | "clipboard_read"
-        | "ask_coder" => RiskLevel::Safe,
+        | "ask_coder"
+        | "remember_fact"
+        | "forget_fact"
+        | "web_search"
+        | "set_reminder"
+        | "list_reminders"
+        | "cancel_reminder" => RiskLevel::Safe,
         _ => RiskLevel::Risky,
     }
 }
@@ -349,6 +355,87 @@ pub fn ollama_tool_schemas() -> Value {
                         "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds, default 30, max 120" }
                     },
                     "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "remember_fact",
+                "description": "Save a durable fact, preference, or detail about the user into long-term memory across all chats.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "fact": { "type": "string", "description": "Concise fact to remember across chats" }
+                    },
+                    "required": ["fact"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "forget_fact",
+                "description": "Remove a saved long-term memory by ID or matching text.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Memory ID or text to forget" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web and return results with titles, snippets, and source URLs. Always cite the source URLs in your answer.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "set_reminder",
+                "description": "Set a timer or reminder that Midori will announce and speak aloud when due.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "What to remind the user about" },
+                        "in_seconds": { "type": "integer", "description": "Seconds from now (for short timers)" },
+                        "in_minutes": { "type": "integer", "description": "Minutes from now" },
+                        "at_iso": { "type": "string", "description": "Optional ISO-8601 timestamp if a specific date/time was given" }
+                    },
+                    "required": ["text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_reminders",
+                "description": "List all active upcoming reminders and timers.",
+                "parameters": { "type": "object", "properties": {}, "required": [] }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "cancel_reminder",
+                "description": "Cancel an active reminder by its numeric ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer", "description": "Reminder ID from list_reminders" }
+                    },
+                    "required": ["id"]
                 }
             }
         }
@@ -1357,9 +1444,163 @@ pub fn security_scan_native(host: &str) -> String {
     report
 }
 
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn decode_ddg_href(raw: &str) -> String {
+    let href = raw.replace("&amp;", "&");
+    if let Some(idx) = href.find("uddg=") {
+        let encoded = &href[idx + 5..];
+        let end = encoded.find('&').unwrap_or(encoded.len());
+        return percent_decode(&encoded[..end]);
+    }
+    if href.starts_with("//") {
+        return format!("https:{href}");
+    }
+    href
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Ok(hi), Ok(lo)) = (
+                u8::from_str_radix(&s[i + 1..i + 2], 16),
+                u8::from_str_radix(&s[i + 2..i + 3], 16),
+            ) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn parse_ddg_html(html: &str) -> Vec<(String, String, String)> {
+    let mut results = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"result__a\"") {
+        let after = &rest[pos..];
+        let href = after
+            .find("href=\"")
+            .and_then(|h| {
+                let s = &after[h + 6..];
+                s.find('"').map(|e| decode_ddg_href(&s[..e]))
+            })
+            .unwrap_or_default();
+        let title = after
+            .find('>')
+            .and_then(|gt| {
+                let s = &after[gt + 1..];
+                s.find("</a>").map(|end| strip_html_tags(&s[..end]))
+            })
+            .unwrap_or_default();
+
+        let next_pos = after[1..].find("class=\"result__a\"").map(|p| p + 1);
+        let block = next_pos.map(|n| &after[..n]).unwrap_or(after);
+        let snippet = block
+            .find("class=\"result__snippet\"")
+            .and_then(|sp| {
+                let s = &block[sp..];
+                s.find('>').and_then(|gt| {
+                    let inner = &s[gt + 1..];
+                    inner
+                        .find("</a>")
+                        .or_else(|| inner.find("</div>"))
+                        .map(|end| strip_html_tags(&inner[..end]))
+                })
+            })
+            .unwrap_or_default();
+
+        if !title.is_empty() && href.starts_with("http") {
+            results.push((title, href, snippet));
+            if results.len() >= 5 {
+                break;
+            }
+        }
+        match next_pos {
+            Some(n) => rest = &after[n..],
+            None => break,
+        }
+    }
+    results
+}
+
+pub async fn web_search_async(query: &str) -> String {
+    let q = query.trim();
+    if q.is_empty() {
+        return "Search query was empty.".to_string();
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("Web search client error: {e}"),
+    };
+
+    let resp = client
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", q)])
+        .send()
+        .await;
+
+    match resp {
+        Ok(r) if r.status().is_success() => {
+            let body = r.text().await.unwrap_or_default();
+            let results = parse_ddg_html(&body);
+            if results.is_empty() {
+                format!("No web results found for \"{q}\".")
+            } else {
+                let mut out = format!("Web search results for \"{q}\":\n\n");
+                for (i, (title, url, snippet)) in results.iter().enumerate() {
+                    out.push_str(&format!("[{}] {}\nSource: {}\n", i + 1, title, url));
+                    if !snippet.is_empty() {
+                        out.push_str(&format!("Summary: {snippet}\n"));
+                    }
+                    out.push('\n');
+                }
+                out
+            }
+        }
+        Ok(r) => format!("Web search returned HTTP {}.", r.status()),
+        Err(e) => format!("Web search failed: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod security_tests {
-    use super::clean_target;
+    use super::{clean_target, parse_ddg_html};
 
     #[test]
     fn cleans_and_rejects_targets() {
@@ -1367,5 +1608,18 @@ mod security_tests {
         assert_eq!(clean_target("mumer.info").as_deref(), Some("mumer.info"));
         assert_eq!(clean_target("not a host"), None);
         assert_eq!(clean_target(""), None);
+    }
+
+    #[test]
+    fn parses_ddg_results() {
+        let sample = r##"
+          <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F&amp;rut=1">Rust <b>Lang</b></a>
+          <a class="result__snippet" href="#">Systems programming language.</a>
+        "##;
+        let parsed = parse_ddg_html(sample);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "Rust Lang");
+        assert_eq!(parsed[0].1, "https://rust-lang.org/");
+        assert_eq!(parsed[0].2, "Systems programming language.");
     }
 }

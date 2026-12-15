@@ -10,8 +10,17 @@ pub struct Database {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatRecord {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessageRecord {
     pub id: i64,
+    pub chat_id: String,
     pub role: String,
     pub content: String,
     pub model: Option<String>,
@@ -30,14 +39,37 @@ pub struct PendingAction {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemoryRecord {
+    pub id: i64,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReminderRecord {
+    pub id: i64,
+    pub text: String,
+    pub due_at: String,
+    pub fired: bool,
+    pub created_at: String,
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, rusqlite::Error> {
         let conn = Connection::open(path)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS chats (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL DEFAULT 'default',
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 model TEXT,
@@ -53,13 +85,184 @@ impl Database {
                 result TEXT,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                text TEXT NOT NULL,
+                due_at TEXT NOT NULL,
+                fired INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             ",
         )?;
+
+        // Migrate older databases that created `messages` without `chat_id`.
+        let has_chat_id: bool = conn
+            .prepare("PRAGMA table_info(messages)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|col| col == "chat_id");
+        if !has_chat_id {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN chat_id TEXT NOT NULL DEFAULT 'default'",
+                [],
+            )?;
+        }
+
+        // Ensure at least one default chat exists.
+        let chat_count: i64 = conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
+        if chat_count == 0 {
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO chats (id, title, created_at, updated_at) VALUES ('default', 'New chat', ?1, ?1)",
+                params![now],
+            )?;
+        }
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
     }
 
+    pub fn ensure_chat(&self, chat_id: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chats WHERE id = ?1",
+            params![chat_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?1, 'New chat', ?2, ?2)",
+                params![chat_id, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_chats(&self) -> Result<Vec<ChatRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, created_at, updated_at FROM chats ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ChatRecord {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_chat(&self, id: &str, title: &str) -> Result<ChatRecord, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let clean = if title.trim().is_empty() {
+            "New chat"
+        } else {
+            title.trim()
+        };
+        conn.execute(
+            "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+            params![id, clean, now],
+        )?;
+        Ok(ChatRecord {
+            id: id.to_string(),
+            title: clean.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE chats SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_chat(&self, id: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM messages WHERE chat_id = ?1", params![id])?;
+        conn.execute("DELETE FROM chats WHERE id = ?1", params![id])?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
+        if count == 0 {
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO chats (id, title, created_at, updated_at) VALUES ('default', 'New chat', ?1, ?1)",
+                params![now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn maybe_auto_title_chat(&self, chat_id: &str, first_msg: &str) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let title: Option<String> = conn
+            .query_row(
+                "SELECT title FROM chats WHERE id = ?1",
+                params![chat_id],
+                |r| r.get(0),
+            )
+            .ok();
+        if title.as_deref() == Some("New chat") {
+            let snippet: String = first_msg
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(42)
+                .collect();
+            if !snippet.is_empty() {
+                conn.execute(
+                    "UPDATE chats SET title = ?1 WHERE id = ?2",
+                    params![snippet, chat_id],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_message_in_chat(
+        &self,
+        chat_id: &str,
+        role: &str,
+        content: &str,
+        model: Option<&str>,
+        image_url: Option<&str>,
+    ) -> Result<i64, rusqlite::Error> {
+        self.ensure_chat(chat_id)?;
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO messages (chat_id, role, content, model, image_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![chat_id, role, content, model, image_url, now],
+        )?;
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "UPDATE chats SET updated_at = ?1 WHERE id = ?2",
+            params![now, chat_id],
+        )?;
+        Ok(id)
+    }
+
+    #[allow(dead_code)]
     pub fn add_message(
         &self,
         role: &str,
@@ -67,41 +270,80 @@ impl Database {
         model: Option<&str>,
         image_url: Option<&str>,
     ) -> Result<i64, rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO messages (role, content, model, image_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![role, content, model, image_url, now],
-        )?;
-        Ok(conn.last_insert_rowid())
+        self.add_message_in_chat("default", role, content, model, image_url)
     }
 
-    pub fn recent_messages(&self, limit: usize) -> Result<Vec<ChatMessageRecord>, rusqlite::Error> {
+    pub fn recent_messages_for_chat(
+        &self,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessageRecord>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, role, content, model, image_url, created_at
-             FROM (SELECT * FROM messages ORDER BY id DESC LIMIT ?1)
+            "SELECT id, chat_id, role, content, model, image_url, created_at
+             FROM (SELECT * FROM messages WHERE chat_id = ?1 ORDER BY id DESC LIMIT ?2)
              ORDER BY id ASC",
         )?;
         let rows = stmt
-            .query_map(params![limit as i64], |row| {
+            .query_map(params![chat_id, limit as i64], |row| {
                 Ok(ChatMessageRecord {
                     id: row.get(0)?,
-                    role: row.get(1)?,
-                    content: row.get(2)?,
-                    model: row.get(3)?,
-                    image_url: row.get(4)?,
-                    created_at: row.get(5)?,
+                    chat_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    model: row.get(4)?,
+                    image_url: row.get(5)?,
+                    created_at: row.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    pub fn clear_messages(&self) -> Result<(), rusqlite::Error> {
+    #[allow(dead_code)]
+    pub fn recent_messages(&self, limit: usize) -> Result<Vec<ChatMessageRecord>, rusqlite::Error> {
+        self.recent_messages_for_chat("default", limit)
+    }
+
+    pub fn clear_messages_for_chat(&self, chat_id: &str) -> Result<(), rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM messages", [])?;
+        conn.execute("DELETE FROM messages WHERE chat_id = ?1", params![chat_id])?;
         Ok(())
+    }
+
+    pub fn prepare_regenerate(&self, chat_id: &str) -> Result<Option<ChatMessageRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let last: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT id, role FROM messages WHERE chat_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((id, role)) = last {
+            if role == "assistant" {
+                conn.execute("DELETE FROM messages WHERE id = ?1", params![id])?;
+            }
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, chat_id, role, content, model, image_url, created_at
+             FROM messages WHERE chat_id = ?1 AND role = 'user'
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![chat_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(ChatMessageRecord {
+                id: row.get(0)?,
+                chat_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                model: row.get(4)?,
+                image_url: row.get(5)?,
+                created_at: row.get(6)?,
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn create_action(
@@ -163,6 +405,119 @@ impl Database {
         )?;
         Ok(())
     }
+
+    /* ---------- Long-term memories across chats ---------- */
+
+    pub fn add_memory(&self, content: &str) -> Result<MemoryRecord, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let clean = content.trim();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO memories (content, created_at) VALUES (?1, ?2)",
+            params![clean, now],
+        )?;
+        Ok(MemoryRecord {
+            id: conn.last_insert_rowid(),
+            content: clean.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_memories(&self, limit: usize) -> Result<Vec<MemoryRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, content, created_at FROM memories ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(MemoryRecord {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    created_at: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_memory_matching(&self, query: &str) -> Result<usize, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        if let Ok(id) = query.trim().parse::<i64>() {
+            return conn.execute("DELETE FROM memories WHERE id = ?1", params![id]);
+        }
+        let pattern = format!("%{}%", query.trim());
+        conn.execute(
+            "DELETE FROM memories WHERE LOWER(content) LIKE LOWER(?1)",
+            params![pattern],
+        )
+    }
+
+    /* ---------- Reminders & timers ---------- */
+
+    pub fn add_reminder(&self, text: &str, due_at: &str) -> Result<ReminderRecord, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO reminders (text, due_at, fired, created_at) VALUES (?1, ?2, 0, ?3)",
+            params![text.trim(), due_at, now],
+        )?;
+        Ok(ReminderRecord {
+            id: conn.last_insert_rowid(),
+            text: text.trim().to_string(),
+            due_at: due_at.to_string(),
+            fired: false,
+            created_at: now,
+        })
+    }
+
+    pub fn list_reminders(&self) -> Result<Vec<ReminderRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, text, due_at, fired, created_at FROM reminders WHERE fired = 0 ORDER BY due_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ReminderRecord {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    due_at: row.get(2)?,
+                    fired: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn due_reminders(&self, now_rfc3339: &str) -> Result<Vec<ReminderRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, text, due_at, fired, created_at FROM reminders WHERE fired = 0 AND due_at <= ?1 ORDER BY due_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![now_rfc3339], |row| {
+                Ok(ReminderRecord {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    due_at: row.get(2)?,
+                    fired: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_reminder_fired(&self, id: i64) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE reminders SET fired = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn delete_reminder(&self, id: i64) -> Result<usize, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
+    }
 }
 
 #[cfg(test)]
@@ -187,5 +542,27 @@ mod tests {
             .unwrap();
         let loaded = db.get_action("act-1").unwrap().unwrap();
         assert_eq!(loaded.status, "executed");
+    }
+
+    #[test]
+    fn test_chats_memories_and_reminders() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let chat = db.create_chat("c-2", "Work").unwrap();
+        assert_eq!(chat.title, "Work");
+        db.add_message_in_chat("c-2", "user", "hi", None, None).unwrap();
+        db.add_message_in_chat("c-2", "assistant", "hey", None, None).unwrap();
+        let last = db.prepare_regenerate("c-2").unwrap().unwrap();
+        assert_eq!(last.content, "hi");
+        assert_eq!(db.recent_messages_for_chat("c-2", 10).unwrap().len(), 1);
+
+        let mem = db.add_memory("User prefers dark mode").unwrap();
+        assert_eq!(db.list_memories(10).unwrap().len(), 1);
+        db.delete_memory_matching(&mem.id.to_string()).unwrap();
+        assert!(db.list_memories(10).unwrap().is_empty());
+
+        let rem = db.add_reminder("Stretch", "2026-01-01T00:00:00Z").unwrap();
+        assert_eq!(db.due_reminders("2026-01-02T00:00:00Z").unwrap().len(), 1);
+        db.mark_reminder_fired(rem.id).unwrap();
+        assert!(db.list_reminders().unwrap().is_empty());
     }
 }

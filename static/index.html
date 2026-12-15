@@ -39,11 +39,15 @@
         </span>
       </div>
       <div class="topbar-right">
+        <button id="chats-btn" class="icon-btn" title="Saved chats" aria-expanded="false">Chats</button>
+        <button id="new-chat-btn" class="icon-btn" title="New chat">+ New</button>
         <button id="voice-btn" class="icon-btn" title="Toggle spoken replies" aria-pressed="true">Voice on</button>
         <button id="clear-btn" class="icon-btn" title="Clear chat">Clear</button>
         <button id="logout-btn" class="icon-btn" title="Lock">Lock</button>
       </div>
     </header>
+
+    <section id="chats-panel" class="chats-panel hidden" aria-label="Saved chats"></section>
 
     <nav class="mode-tabs" aria-label="Midori modes">
       <button id="tab-chat" class="mode-tab active" aria-pressed="true"><span class="tab-dot"></span>CHAT</button>
@@ -96,6 +100,7 @@
         <button type="button" id="mic-btn" class="btn-mic" aria-label="Talk to Midori" aria-pressed="false" title="Talk to Midori">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
+        <button type="button" id="stop-btn" class="btn-stop hidden" aria-label="Stop" title="Stop generating">■</button>
         <button type="submit" id="send-btn" class="btn-send" aria-label="Send" disabled>
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
