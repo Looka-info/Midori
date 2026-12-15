@@ -47,6 +47,28 @@ pub struct MemoryRecord {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SkydiveSessionRecord {
+    pub id: String,
+    pub task: String,
+    pub speed: String,
+    pub status: String, // "running" | "done" | "failed" | "stopped"
+    pub result: Option<String>,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SkydiveStepRecord {
+    pub id: i64,
+    pub session_id: String,
+    pub step_index: i64,
+    pub action: String,
+    pub reason: String,
+    pub screenshot_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReminderRecord {
     pub id: i64,
     pub text: String,
@@ -94,6 +116,24 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS skydive_sessions (
+                id TEXT PRIMARY KEY,
+                task TEXT NOT NULL,
+                speed TEXT NOT NULL,
+                status TEXT NOT NULL,
+                result TEXT,
+                created_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS skydive_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                step_index INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                screenshot_url TEXT,
+                created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -560,6 +600,107 @@ impl Database {
         )
     }
 
+    /* ---------- Skydive session replay ---------- */
+
+    pub fn create_skydive_session(
+        &self,
+        id: &str,
+        task: &str,
+        speed: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO skydive_sessions (id, task, speed, status, result, created_at, finished_at)
+             VALUES (?1, ?2, ?3, 'running', NULL, ?4, NULL)",
+            params![id, task, speed, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_skydive_session(
+        &self,
+        id: &str,
+        status: &str,
+        result: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE skydive_sessions SET status = ?1, result = ?2, finished_at = ?3 WHERE id = ?4",
+            params![status, result, now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_skydive_step(
+        &self,
+        session_id: &str,
+        step_index: i64,
+        action: &str,
+        reason: &str,
+        screenshot_url: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO skydive_steps (session_id, step_index, action, reason, screenshot_url, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![session_id, step_index, action, reason, screenshot_url, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_skydive_sessions(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<SkydiveSessionRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, task, speed, status, result, created_at, finished_at
+             FROM skydive_sessions ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(SkydiveSessionRecord {
+                    id: row.get(0)?,
+                    task: row.get(1)?,
+                    speed: row.get(2)?,
+                    status: row.get(3)?,
+                    result: row.get(4)?,
+                    created_at: row.get(5)?,
+                    finished_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_skydive_steps(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SkydiveStepRecord>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, step_index, action, reason, screenshot_url, created_at
+             FROM skydive_steps WHERE session_id = ?1 ORDER BY step_index ASC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(SkydiveStepRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    step_index: row.get(2)?,
+                    action: row.get(3)?,
+                    reason: row.get(4)?,
+                    screenshot_url: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn delete_reminder(&self, id: i64) -> Result<usize, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM reminders WHERE id = ?1", params![id])
@@ -620,5 +761,27 @@ mod tests {
         assert_eq!(db.trusted_full_access(), Some(true));
         db.set_trusted_full_access(false).unwrap();
         assert_eq!(db.trusted_full_access(), Some(false));
+    }
+
+    #[test]
+    fn test_skydive_session_replay_roundtrip() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        db.create_skydive_session("sky-1", "Open the browser", "fastest")
+            .unwrap();
+        db.add_skydive_step("sky-1", 1, "click", "Open Chrome", Some("/screenshots/a.png"))
+            .unwrap();
+        db.add_skydive_step("sky-1", 2, "done", "Browser open", None)
+            .unwrap();
+        db.finish_skydive_session("sky-1", "done", "Done in 2 steps")
+            .unwrap();
+        let sessions = db.list_skydive_sessions(10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].status, "done");
+        assert_eq!(sessions[0].speed, "fastest");
+        assert!(sessions[0].finished_at.is_some());
+        let steps = db.list_skydive_steps("sky-1").unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].action, "click");
+        assert_eq!(steps[1].screenshot_url, None);
     }
 }

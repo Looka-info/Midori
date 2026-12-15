@@ -24,4 +24,4 @@ hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 tray-icon = "0.19"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse"] }

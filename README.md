@@ -56,6 +56,7 @@ account and no API key; only web searches leave your PC, when you ask for one.
 | ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
 | 🛡️ **Security mode** | Decepticon style operator console: authorized recon, ports, headers, exposed files, findings ranked by severity, verdict by your own model | Open SECURITY tab, name your target |
 | 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
+| 🪂 **Skydive clone** | Live session with overlay banner, teach annotations, mid-task steering, mouse takeover, Esc twice to stop, speed modes, safety pause, session replay | Tap **SPEED** or **SESSIONS** |
 | 🔓 **Trusted full access** | Owner toggle that pre-approves risky PC actions: no approval taps, longer computer tasks, every action still logged | Tap **FULL ACCESS OFF** |
 | 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
 
@@ -256,40 +257,46 @@ exposure auditing for systems you are allowed to test, CTFs, and your own
 projects. Full Decepticon kill chains need their Docker stack and a strong
 cloud model; Midori keeps this mode local, light, and on your models.
 
-## Computer use, Skydive style
+## Computer use: the Skydive clone
 
-Midori can use your PC like a person, the way ChatGPT Skydive drives a Mac.
-Give her a task in plain words:
+Midori copies OpenAI's Skydive feature for feature, for Windows, running
+on your own GPU. Give her a task in plain words:
 
 > "Open the browser and search for today's biggest AI news"
 > "Open Spotify and play my liked songs"
-> "Go to my portfolio site and check the contact section looks right"
+> "Show me where the export button is in this app"
 
-She shows an approval card first (unless trusted full-access mode is on).
-Then she loops: screenshot,
-vision model picks one action (click, double click, right click, type, key
-combo, scroll, wait), she does it with the real mouse and keyboard, then
-looks again. Every step appears live in the thinking card, and the final
-screenshot lands in the chat with her result.
+She shows an approval card first (unless trusted full-access mode is on),
+then the session runs live. How each Skydive feature maps:
 
-```mermaid
-flowchart LR
-    A[Your task] --> B{Your approval tap}
-    B -->|Approve| C[Screenshot]
-    C --> D[Vision model picks one action]
-    D --> E[Click, type, key, scroll]
-    E --> C
-    D -->|Done| F[Result plus final screenshot]
-    D -->|Stuck, password, payment, captcha| G[Stops and tells you why]
-```
+| Skydive feature | Midori version |
+| --- | --- |
+| Live video feed of the desktop | Continuous frame loop with change detection: if the screen has not changed since the last action, she waits and looks again instead of acting on a stale frame. Frames are resized per speed mode and the vision model stays warm |
+| Talk or type, switch mid-session | Voice and text both work. Anything you say or type during a session becomes a steering note, cancels the pending action, and she replans. The phone shows a SKYDIVE LIVE steer bar with a Stop button |
+| On-screen annotations, learn by watching | A click-through overlay draws an amber circle and label on your PC screen. Ask "show me where..." and she annotates instead of clicking. A session banner sits at the top of the screen while she drives |
+| Move your mouse to take over | If the cursor moves far from where Midori left it, she stops at once and hands control back |
+| Press Escape twice to end | A native key watcher ends the session on a double Escape. The phone Stop button does the same |
+| Default and Fastest speed modes | Tap **SPEED** in the app. Default: 1280px frames, UI Automation control list for grounding, 600ms settle. Fastest: 960px frames, no control list, 250ms settle. The choice is saved on your PC |
+| Safety pause before send or delete | Send, submit, delete, pay, password and captcha actions get a 5 second countdown drawn on screen and reported to your phone. Stop cancels the session, steering cancels just that action. Trusted-mode file delete and shutdown get the same pause |
+| Session review | Every session is saved with a screenshot, action and reason per step. Tap **SESSIONS** in the app to replay it |
+
+Grounding is stronger than pixels alone: on Default speed she reads the
+foreground window's real controls through Windows UI Automation (name,
+type, percent center) and clicks those centers. Multi-monitor desktops
+are stitched into one frame and coordinates cover the whole virtual
+desktop. Drag, zoom crops for small targets, and teach annotations are
+all first-class actions.
 
 Guardrails: maximum **15 steps** per task (**50** in trusted full-access
-mode), one small action at a time, and
-she stops instead of guessing when the screen asks for a password, payment,
-or captcha. Typing pastes through the clipboard and restores what was there.
-Prefer the instant tools for simple jobs (pause music, volume, open an app);
-computer use is for work that needs eyes and a mouse. Small, clear tasks
-work best: one goal, named app or site, done when visible.
+mode), one action at a time, and she stops instead of guessing when the
+screen asks for a password, payment, or captcha. Typing pastes through
+the clipboard and restores what was there.
+
+The honest limit is speed. Skydive streams live video into a large cloud
+model. Midori runs a 4B chat model and a 3B vision model on a 6 GB GPU,
+one at a time, so each look takes seconds, not milliseconds. The session
+shape is the same, the reflexes are local. That is the trade for no
+cloud, no account, and your screen never leaving your PC.
 
 ## PC control and tools
 
@@ -312,7 +319,9 @@ and wait for your tap, unless trusted full-access mode is on.
 | `web_search` | DuckDuckGo search with titles, snippets, and source URLs | Instant |
 | `set_reminder`, `list_reminders`, `cancel_reminder` | Timers and reminders she speaks aloud when due | Instant |
 | `security_scan` | Authorized checks on one host: DNS, ports, headers, exposed files | **Your tap** |
-| `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps (50 trusted) | **Your tap** |
+| `computer_task` | Skydive session: look, click, drag, type, annotate, zoom, steer mid-task, up to 15 steps (50 trusted) | **Your tap** |
+| `annotate_screen`, `clear_annotations` | Draw or remove a teach-mode circle and label on the PC screen | Instant |
+| `list_ui_controls` | Foreground window controls via UI Automation, with percent centers | Instant |
 | `clipboard_write` | Copy text to your clipboard | **Your tap** |
 | `run_command` | Run a `cmd` command, output and exit code returned, 30s default timeout (max 120s) | **Your tap** |
 | `write_file`, `delete_file` | Create or delete a file | **Your tap** |
@@ -381,6 +390,7 @@ PIN, which you should change.
 | `MIDORI_CODER_MODEL` | `qwen2.5-coder:3b` | Coding specialist |
 | `MIDORI_VISION_MODEL` | `qwen2.5vl:3b` | Her eyes |
 | `MIDORI_TRUSTED_FULL_ACCESS` | `false` | Starting value for trusted full-access mode; the in-app toggle overrides it once used |
+| `MIDORI_SKYDIVE_SPEED` | `default` | Starting Skydive speed mode, `default` or `fastest`; the SPEED toggle overrides it once used |
 
 ## Safety model
 
@@ -456,6 +466,7 @@ Midori/
 - [x] Multiple saved chats, stop and regenerate
 - [x] Always on: auto start with Windows, tray icon
 - [x] Trusted full-access mode: owner pre-approval, audit log, 50-step computer use
+- [x] Full Skydive clone: live session, overlay annotations, steering, mouse takeover, Esc twice, speed modes, safety pause, session replay
 
 ---
 

@@ -1,3 +1,4 @@
+use crate::skydive::SkydiveSpeed;
 use std::fs;
 use std::path::PathBuf;
 
@@ -14,6 +15,9 @@ pub struct Config {
     /// Initial value for trusted full-access mode, used only until the
     /// owner toggles the mode in the UI (the saved setting then wins).
     pub trusted_full_access_default: bool,
+    /// Starting Skydive speed mode, used only until the owner toggles
+    /// SPEED in the UI (the saved setting then wins).
+    pub skydive_speed_default: SkydiveSpeed,
     pub data_dir: PathBuf,
     pub screenshots_dir: PathBuf,
 }
@@ -59,6 +63,9 @@ impl Config {
                 .unwrap_or_else(|_| "qwen2.5vl:3b".to_string()),
             trusted_full_access_default: parse_env_bool(
                 std::env::var("MIDORI_TRUSTED_FULL_ACCESS").ok().as_deref(),
+            ),
+            skydive_speed_default: SkydiveSpeed::parse(
+                std::env::var("MIDORI_SKYDIVE_SPEED").ok().as_deref(),
             ),
             data_dir,
             screenshots_dir,

@@ -39,7 +39,10 @@ pub fn risk_level(tool_name: &str) -> RiskLevel {
         | "web_search"
         | "set_reminder"
         | "list_reminders"
-        | "cancel_reminder" => RiskLevel::Safe,
+        | "cancel_reminder"
+        | "annotate_screen"
+        | "clear_annotations"
+        | "list_ui_controls" => RiskLevel::Safe,
         _ => RiskLevel::Risky,
     }
 }
@@ -138,6 +141,38 @@ pub fn ollama_tool_schemas() -> Value {
                     },
                     "required": ["task"]
                 }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "annotate_screen",
+                "description": "Draw a teach-mode annotation on the Windows PC screen: an amber circle and label at percent coordinates (0 to 100 across the whole desktop), shown for a few seconds. Use when the user asks how to do something, where a control is, or to show them instead of clicking for them.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "x": { "type": "number", "description": "Horizontal percent 0 to 100" },
+                        "y": { "type": "number", "description": "Vertical percent 0 to 100" },
+                        "label": { "type": "string", "description": "Short label to draw next to the circle" }
+                    },
+                    "required": ["x", "y", "label"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clear_annotations",
+                "description": "Remove any teach-mode annotation currently drawn on the Windows PC screen.",
+                "parameters": { "type": "object", "properties": {}, "required": [] }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_ui_controls",
+                "description": "List visible controls in the foreground Windows app through UI Automation: name, control type, and percent center coordinates. Use to ground clicks on real controls instead of guessing pixels.",
+                "parameters": { "type": "object", "properties": {}, "required": [] }
             }
         },
         {
@@ -460,6 +495,32 @@ pub fn execute_tool(tool_name: &str, args: &Value, screenshots_dir: &Path) -> Re
         "look_at_screen" => Err("look_at_screen is handled by the server".to_string()),
         "computer_task" => Err("computer_task is handled by the server".to_string()),
         "security_scan" => Err("security_scan is handled by the server".to_string()),
+        "annotate_screen" => {
+            let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(50.0);
+            let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(50.0);
+            let label = args
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Here");
+            let data_dir = screenshots_dir.parent().unwrap_or(screenshots_dir);
+            crate::skydive::annotate(data_dir, x, y, label, 6);
+            Ok(ToolOutput {
+                text: format!("Annotated the screen at {x:.0},{y:.0}: {label}"),
+                image_url: None,
+            })
+        }
+        "clear_annotations" => {
+            let data_dir = screenshots_dir.parent().unwrap_or(screenshots_dir);
+            crate::skydive::clear_annotation(data_dir);
+            Ok(ToolOutput {
+                text: "Cleared screen annotations.".to_string(),
+                image_url: None,
+            })
+        }
+        "list_ui_controls" => Ok(ToolOutput {
+            text: list_ui_controls(),
+            image_url: None,
+        }),
         "list_dir" => {
             let path = args
                 .get("path")
@@ -864,31 +925,39 @@ fn run_command(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<St
 }
 
 /// One physical input action for computer use. Coordinates are percent of
-/// the primary screen (0 to 100), so the vision model never needs pixels.
+/// the whole virtual desktop (0 to 100, all monitors), so the vision
+/// model never needs pixels and multi-monitor setups just work.
 pub fn computer_action(
     action: &str,
     x_pct: Option<f64>,
     y_pct: Option<f64>,
+    x2_pct: Option<f64>,
+    y2_pct: Option<f64>,
     text: Option<&str>,
     key: Option<&str>,
     amount: Option<i64>,
 ) -> Result<String, String> {
     let x = x_pct.unwrap_or(50.0).clamp(0.0, 100.0);
     let y = y_pct.unwrap_or(50.0).clamp(0.0, 100.0);
+    let x2 = x2_pct.unwrap_or(x).clamp(0.0, 100.0);
+    let y2 = y2_pct.unwrap_or(y).clamp(0.0, 100.0);
     let header = "Add-Type -AssemblyName System.Windows.Forms; \
         Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; \
         public class MidoriInput { \
         [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int x, int y); \
         [DllImport(\"user32.dll\")] public static extern void mouse_event(uint f, int dx, int dy, int d, UIntPtr e); \
         [DllImport(\"user32.dll\")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }'; \
-        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \
-        $px = [int]($b.Width * XPCT / 100); $py = [int]($b.Height * YPCT / 100); \
+        $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
+        $px = $b.X + [int]($b.Width * XPCT / 100); $py = $b.Y + [int]($b.Height * YPCT / 100); \
+        $px2 = $b.X + [int]($b.Width * X2PCT / 100); $py2 = $b.Y + [int]($b.Height * Y2PCT / 100); \
         function Move-Mouse { [MidoriInput]::SetCursorPos($px, $py) | Out-Null; Start-Sleep -Milliseconds 180 } \
         function Click-Left { [MidoriInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 70; [MidoriInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero) } \
         function Key-Down($k) { [MidoriInput]::keybd_event($k,0,0,[UIntPtr]::Zero) } \
         function Key-Up($k) { [MidoriInput]::keybd_event($k,0,2,[UIntPtr]::Zero) } \
         function Tap($k) { Key-Down $k; Start-Sleep -Milliseconds 60; Key-Up $k }";
     let header = header
+        .replace("X2PCT", &format!("{x2:.2}"))
+        .replace("Y2PCT", &format!("{y2:.2}"))
         .replace("XPCT", &format!("{x:.2}"))
         .replace("YPCT", &format!("{y:.2}"));
 
@@ -897,6 +966,16 @@ pub fn computer_action(
         "double_click" => "Move-Mouse; Click-Left; Start-Sleep -Milliseconds 120; Click-Left".to_string(),
         "right_click" => "Move-Mouse; [MidoriInput]::mouse_event(8,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 70; [MidoriInput]::mouse_event(16,0,0,0,[UIntPtr]::Zero)".to_string(),
         "move" => "Move-Mouse".to_string(),
+        "drag" => "Move-Mouse; Start-Sleep -Milliseconds 120; \
+            [MidoriInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero); \
+            for ($i = 1; $i -le 14; $i++) { \
+            $ix = [int]($px + ($px2 - $px) * $i / 14); \
+            $iy = [int]($py + ($py2 - $py) * $i / 14); \
+            [MidoriInput]::SetCursorPos($ix, $iy) | Out-Null; \
+            Start-Sleep -Milliseconds 35 }; \
+            Start-Sleep -Milliseconds 120; \
+            [MidoriInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero)"
+            .to_string(),
         "scroll" => {
             let delta = amount.unwrap_or(-5).clamp(-20, 20) * 120;
             format!("Move-Mouse; [MidoriInput]::mouse_event(2048,0,0,{delta},[UIntPtr]::Zero)")
@@ -910,7 +989,7 @@ pub fn computer_action(
              if ($null -ne $old) { Set-Clipboard -Value $old }"
                 .to_string()
         }
-        "key" => {
+        "key" | "press" | "hotkey" => {
             let combo = key.unwrap_or("enter").to_lowercase();
             let mut parts: Vec<&str> = combo.split('+').map(|p| p.trim()).collect();
             let main = parts.pop().unwrap_or("enter");
@@ -1036,28 +1115,155 @@ pub fn get_system_stats() -> String {
     )
 }
 
-fn take_screenshot(screenshots_dir: &Path) -> Result<ToolOutput, String> {
+/// Capture the whole virtual desktop. With several monitors the frames
+/// are stitched into one canvas at their real offsets, matching the
+/// percent coordinates computer_action uses. Any stitching problem
+/// falls back to the primary monitor alone.
+fn capture_desktop() -> Result<image::RgbaImage, String> {
     let monitors = Monitor::all().map_err(|e| format!("Monitor enumeration failed: {e}"))?;
+    if monitors.len() > 1 {
+        if let Ok(stitched) = stitch_monitors(&monitors) {
+            return Ok(stitched);
+        }
+    }
     let primary = monitors
         .into_iter()
         .find(|m| m.is_primary().unwrap_or(false))
         .or_else(|| Monitor::all().ok()?.into_iter().next())
         .ok_or("No monitor found")?;
-
-    let image = primary
+    primary
         .capture_image()
-        .map_err(|e| format!("Capture failed: {e}"))?;
+        .map_err(|e| format!("Capture failed: {e}"))
+}
 
+fn stitch_monitors(monitors: &[Monitor]) -> Result<image::RgbaImage, String> {
+    let mut frames = Vec::new();
+    let (mut min_x, mut min_y) = (i32::MAX, i32::MAX);
+    let (mut max_x, mut max_y) = (i32::MIN, i32::MIN);
+    for monitor in monitors {
+        let x = monitor.x().map_err(|e| e.to_string())?;
+        let y = monitor.y().map_err(|e| e.to_string())?;
+        let w = monitor.width().map_err(|e| e.to_string())? as i32;
+        let h = monitor.height().map_err(|e| e.to_string())? as i32;
+        let frame = monitor.capture_image().map_err(|e| e.to_string())?;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + w);
+        max_y = max_y.max(y + h);
+        frames.push((x, y, frame));
+    }
+    let width = (max_x - min_x).max(1) as u32;
+    let height = (max_y - min_y).max(1) as u32;
+    let mut canvas = image::RgbaImage::new(width, height);
+    for (x, y, frame) in frames {
+        image::imageops::overlay(
+            &mut canvas,
+            &frame,
+            (x - min_x) as i64,
+            (y - min_y) as i64,
+        );
+    }
+    Ok(canvas)
+}
+
+fn take_screenshot(screenshots_dir: &Path) -> Result<ToolOutput, String> {
+    let image = capture_desktop()?;
     let filename = format!("{}.png", uuid::Uuid::new_v4());
     let out_path = screenshots_dir.join(&filename);
     image
         .save(&out_path)
         .map_err(|e| format!("Save screenshot failed: {e}"))?;
-
     Ok(ToolOutput {
         text: format!("Captured desktop screenshot ({}x{}).", image.width(), image.height()),
         image_url: Some(format!("/screenshots/{filename}")),
     })
+}
+
+/// Visible controls in the foreground window through Windows UI
+/// Automation, with percent centers on the virtual desktop. This is
+/// the grounding layer: real control names and positions instead of
+/// pixel guessing. Defensive by design, every failure returns text.
+pub fn list_ui_controls() -> String {
+    let script = r#"
+try {
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MidoriFg { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'
+$handle = [MidoriFg]::GetForegroundWindow()
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+if ($null -eq $root) { Write-Output 'UI controls unavailable: no foreground window'; exit }
+$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+$elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$seen = New-Object 'System.Collections.Generic.HashSet[string]'
+$count = 0
+$scanned = 0
+foreach ($el in $elements) {
+    $scanned++
+    if ($count -ge 40 -or $scanned -gt 800) { break }
+    try {
+        $name = $el.Current.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        if ($el.Current.IsOffscreen) { continue }
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.Width -le 2 -or $rect.Height -le 2) { continue }
+        $type = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $cx = [int](($rect.X + $rect.Width / 2 - $vs.X) * 100 / $vs.Width)
+        $cy = [int](($rect.Y + $rect.Height / 2 - $vs.Y) * 100 / $vs.Height)
+        if ($cx -lt 0 -or $cx -gt 100 -or $cy -lt 0 -or $cy -gt 100) { continue }
+        $clean = ($name -replace '\s+', ' ').Trim()
+        if ($clean.Length -gt 60) { $clean = $clean.Substring(0, 60) }
+        $key = "$type|$clean|$cx|$cy"
+        if (-not $seen.Add($key)) { continue }
+        Write-Output ("- {0} `"{1}`" at {2},{3}" -f $type, $clean, $cx, $cy)
+        $count++
+    } catch { continue }
+}
+if ($count -eq 0) { Write-Output 'No named UI controls found in the foreground window.' }
+} catch {
+    Write-Output ("UI controls unavailable: " + $_.Exception.Message)
+}
+"#;
+    let mut cmd = hidden_command("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return format!("UI controls unavailable: {e}"),
+    };
+    let (tx, rx) = mpsc::channel::<String>();
+    if let Some(mut pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = pipe.read_to_string(&mut buf);
+            let _ = tx.send(buf);
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return "UI controls unavailable: lookup timed out.".to_string();
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => return format!("UI controls unavailable: {e}"),
+        }
+    }
+    let out = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    let text = out.trim().to_string();
+    if text.is_empty() {
+        "No named UI controls found in the foreground window.".to_string()
+    } else {
+        text
+    }
 }
 
 fn list_dir(path: &str) -> Result<String, String> {
@@ -1171,6 +1377,8 @@ mod tests {
         assert!(!requires_approval("run_command", true));
         assert!(!requires_approval("computer_task", true));
         assert!(!requires_approval("take_screenshot", false));
+        assert_eq!(risk_level("annotate_screen"), RiskLevel::Safe);
+        assert_eq!(risk_level("list_ui_controls"), RiskLevel::Safe);
     }
 
     #[test]

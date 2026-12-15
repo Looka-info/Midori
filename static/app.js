@@ -24,6 +24,12 @@ const voiceBtn = document.getElementById("voice-btn");
 const trustedBtn = document.getElementById("trusted-btn");
 const trustedBanner = document.getElementById("trusted-banner");
 let trustedFullAccess = false;
+const speedBtn = document.getElementById("speed-btn");
+const sessionsBtn = document.getElementById("sessions-btn");
+const sessionsPanel = document.getElementById("sessions-panel");
+const steerBar = document.getElementById("steer-bar");
+const steerInput = document.getElementById("steer-input");
+let skydiveSpeed = "default";
 const composerHint = document.getElementById("composer-hint");
 const DEFAULT_HINT = composerHint.textContent;
 
@@ -100,6 +106,8 @@ async function refreshStatus() {
       : "Ollama offline on your PC";
     statusPill.className = `status-text ${data.online ? "online" : "offline"}`;
     renderTrusted(!!data.trusted_full_access);
+    renderSpeed(data.skydive_speed || "default");
+    if (data.skydive_active) showSteerBar(true);
   } catch {
     statusPill.textContent = "Cannot reach your PC";
     statusPill.className = "status-text offline";
@@ -272,6 +280,146 @@ trustedBtn.addEventListener("click", async () => {
   );
 });
 
+/* ---------- Skydive clone: speed, steering, replay ---------- */
+
+function renderSpeed(speed) {
+  skydiveSpeed = speed === "fastest" ? "fastest" : "default";
+  speedBtn.setAttribute("aria-pressed", String(skydiveSpeed === "fastest"));
+  speedBtn.classList.toggle("on", skydiveSpeed === "fastest");
+  speedBtn.innerHTML = `<span class="tab-dot"></span>SPEED ${skydiveSpeed.toUpperCase()}`;
+}
+
+speedBtn.addEventListener("click", async () => {
+  const next = skydiveSpeed === "fastest" ? "default" : "fastest";
+  const res = await fetch("/api/settings/skydive-speed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ speed: next }),
+  });
+  if (!res.ok) {
+    appendMessage("assistant", "Could not change Skydive speed. Check that Midori is still running on your PC.", "error", null);
+    return;
+  }
+  const data = await res.json();
+  renderSpeed(data.skydive_speed);
+  appendMessage(
+    "assistant",
+    data.skydive_speed === "fastest"
+      ? "Skydive speed is Fastest. Smaller frames, shorter pauses, no UI control list. Quicker, a little less careful."
+      : "Skydive speed is Default. Bigger frames, UI control grounding, calmer pauses.",
+    "system",
+    null
+  );
+});
+
+function showSteerBar(show) {
+  steerBar.classList.toggle("hidden", !show);
+}
+
+function sendSteer() {
+  const text = steerInput.value.trim();
+  if (!text) return;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "skydive_steer", text }));
+    steerInput.value = "";
+  }
+}
+
+document.getElementById("steer-btn").addEventListener("click", sendSteer);
+steerInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); sendSteer(); }
+});
+document.getElementById("steer-stop-btn").addEventListener("click", () => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "skydive_stop" }));
+  }
+});
+
+async function loadSessions() {
+  sessionsPanel.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "sessions-head";
+  head.textContent = "SKYDIVE SESSION REPLAY";
+  sessionsPanel.appendChild(head);
+  try {
+    const res = await fetch("/api/skydive/sessions");
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    const sessions = data.sessions || [];
+    if (!sessions.length) {
+      const empty = document.createElement("p");
+      empty.className = "sessions-empty";
+      empty.textContent = "No Skydive sessions yet. Ask Midori to use your PC and the replay will land here.";
+      sessionsPanel.appendChild(empty);
+      return;
+    }
+    for (const session of sessions) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "session-row";
+      const when = session.created_at ? new Date(session.created_at).toLocaleString() : "";
+      row.textContent = `${session.status.toUpperCase()} · ${session.speed} · ${when} · ${session.task}`;
+      row.addEventListener("click", () => loadSessionSteps(session, row));
+      sessionsPanel.appendChild(row);
+    }
+  } catch {
+    const err = document.createElement("p");
+    err.className = "sessions-empty";
+    err.textContent = "Could not load sessions from your PC.";
+    sessionsPanel.appendChild(err);
+  }
+}
+
+async function loadSessionSteps(session, row) {
+  let detail = row.nextElementSibling;
+  if (detail && detail.classList.contains("session-steps")) {
+    detail.classList.toggle("hidden");
+    return;
+  }
+  detail = document.createElement("div");
+  detail.className = "session-steps";
+  detail.textContent = "Loading steps...";
+  row.after(detail);
+  try {
+    const res = await fetch(`/api/skydive/sessions/${encodeURIComponent(session.id)}/steps`);
+    if (!res.ok) throw new Error("bad status");
+    const data = await res.json();
+    detail.innerHTML = "";
+    if (session.result) {
+      const result = document.createElement("p");
+      result.className = "session-result";
+      result.textContent = session.result;
+      detail.appendChild(result);
+    }
+    for (const step of data.steps || []) {
+      const item = document.createElement("div");
+      item.className = "session-step";
+      if (step.screenshot_url) {
+        const img = document.createElement("img");
+        img.src = step.screenshot_url;
+        img.alt = `Step ${step.step_index} screenshot`;
+        img.loading = "lazy";
+        item.appendChild(img);
+      }
+      const label = document.createElement("span");
+      label.textContent = `${step.step_index}. ${step.action}${step.reason ? ` · ${step.reason}` : ""}`;
+      item.appendChild(label);
+      detail.appendChild(item);
+    }
+    if (!(data.steps || []).length) {
+      detail.textContent = "No steps recorded for this session.";
+    }
+  } catch {
+    detail.textContent = "Could not load steps for this session.";
+  }
+}
+
+sessionsBtn.addEventListener("click", () => {
+  const open = sessionsPanel.classList.toggle("hidden") === false;
+  sessionsBtn.setAttribute("aria-expanded", String(open));
+  if (open) loadSessions();
+});
+
 function removeEmptyState() {
   document.getElementById("empty-state")?.remove();
 }
@@ -289,6 +437,7 @@ function connectWs() {
     if (data.type === "status") {
       ensureLive();
       addStep(data.text, data.stage);
+      if (data.stage === "computer" || data.stage === "safety") showSteerBar(true);
     } else if (data.type === "thinking_delta") {
       ensureLive();
       appendThinking(data.text);
@@ -298,10 +447,22 @@ function connectWs() {
     } else if (data.type === "message") {
       finishLiveMessage(data);
       loadChats();
+      showSteerBar(false);
     } else if (data.type === "stopped") {
       endLive("Stopped");
     } else if (data.type === "trusted_full_access") {
       renderTrusted(!!data.enabled);
+    } else if (data.type === "skydive_speed") {
+      renderSpeed(data.speed);
+    } else if (data.type === "skydive_session") {
+      if (data.state === "started") {
+        showSteerBar(true);
+        ensureLive();
+        addStep(`Skydive session started (${data.speed}): ${data.task}`, "computer");
+      } else if (data.state === "ended") {
+        showSteerBar(false);
+        addStep(`Skydive session ${data.status}`, "computer");
+      }
     } else if (data.type === "reminder_due") {
       const msg = `**Reminder:** ${data.text}`;
       appendMessage("assistant", msg, "reminder", null);
@@ -317,10 +478,12 @@ function connectWs() {
       const startBtn = document.getElementById("sec-start");
       if (startBtn) startBtn.disabled = false;
     } else if (data.type === "action_result") {
+      showSteerBar(false);
       endLive("Done");
       appendMessage("assistant", data.result, "system", data.image_url || null);
       speakReply(data.result);
     } else if (data.type === "error") {
+      showSteerBar(false);
       endLive("Stopped");
       appendMessage("assistant", data.text, "error", null);
       speakReply(data.text);
@@ -784,6 +947,11 @@ function setListeningUi(on) {
 
 function startListening(auto = false) {
   if (listening) return;
+  // Warm the vision model while the owner is still speaking, so the
+  // first Skydive look is not a cold GPU start.
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "prewarm" }));
+  }
   if (!SpeechRecognitionCtor) {
     voiceSession = false;
     appendMessage("assistant",

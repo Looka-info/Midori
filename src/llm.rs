@@ -300,7 +300,7 @@ impl OllamaClient {
                 }
             ],
             "stream": false,
-            "keep_alive": "3m"
+            "keep_alive": "10m"
         });
 
         let resp = self
@@ -324,18 +324,52 @@ impl OllamaClient {
         Ok(parsed.message.map(|m| m.content).unwrap_or_default())
     }
 
+    /// Load the vision model into GPU memory ahead of a session so the
+    /// first look is not a cold start. Fire and forget: errors ignored.
+    pub async fn prewarm_vision(&self, config: &Config) {
+        let url = format!("{}/api/generate", self.base_url);
+        let payload = json!({
+            "model": config.vision_model,
+            "prompt": "ok",
+            "stream": false,
+            "keep_alive": "10m",
+            "options": { "num_predict": 1 }
+        });
+        let _ = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(25))
+            .json(&payload)
+            .send()
+            .await;
+    }
+
     pub async fn ask_vision_action(
         &self,
         config: &Config,
         goal: &str,
         history: &str,
+        steering: &str,
+        ui_controls: &str,
         image_b64: &str,
     ) -> Result<String, String> {
         let prompt = format!(
-            "You are controlling a Windows PC to complete this goal: {goal}\n\
+            "You are Midori, controlling a Windows PC in a live session to complete this goal: {goal}\n\
              Previous steps:\n{history}\n\
-             Look at the current screenshot and return ONLY a single JSON object with the next action:\n\
-             {{\"action\":\"click|double_click|right_click|type|press|hotkey|scroll|wait|done|fail\",\"x\":0,\"y\":0,\"text\":\"\",\"keys\":[],\"amount\":0,\"reason\":\"short explanation\"}}"
+             Steering notes from the owner (newest last, follow them):\n{steering}\n\
+             Named UI controls in the foreground window, with percent centers:\n{ui_controls}\n\
+             Look at the current screenshot. Coordinates are percent of the whole desktop, x and y from 0 to 100. Prefer the exact center of a named UI control when one matches your target. Return ONLY a single JSON object with the next action:\n\
+             {{\"action\":\"click|double_click|right_click|drag|type|key|scroll|move|annotate|zoom|wait|done|fail\",\"x\":0,\"y\":0,\"x2\":0,\"y2\":0,\"text\":\"\",\"key\":\"\",\"amount\":0,\"reason\":\"short explanation\"}}\n\
+             Rules:\n\
+             - click, double_click, right_click, move: set x and y. drag: set x, y, x2, y2.\n\
+             - type: set x, y and text. It clicks the field, then pastes the text.\n\
+             - key: set key like enter, tab, esc, ctrl+s, alt+f4.\n\
+             - scroll: set x, y and amount (negative scrolls down, positive up).\n\
+             - annotate: draw a circle and label on screen instead of clicking. Use it when the owner asks how to do something, where a control is, or to be shown. Put the label in text, then use done next step if the teaching is complete.\n\
+             - zoom: set x and y when the target is too small to read or click accurately. The next screenshot will be a close crop around that point.\n\
+             - wait: the app is loading. done: the goal is visibly complete. fail: you are stuck or blocked.\n\
+             - Stop with fail if the screen asks for a password, a payment, or a captcha. Never type credentials.\n\
+             - One action only. Make the reason name the exact control or text you are acting on, especially for send, submit, delete, or pay actions."
         );
         self.ask_vision(config, &prompt, image_b64).await
     }

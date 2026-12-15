@@ -54,7 +54,18 @@
       <button id="tab-security" class="mode-tab red" aria-pressed="false"><span class="tab-dot"></span>SECURITY</button>
       <span class="mode-meta" id="mode-meta">LOCAL GPU · NO CLOUD</span>
       <button id="trusted-btn" class="mode-tab trusted" aria-pressed="false" title="Trusted full-access mode: risky PC actions run without an approval tap"><span class="tab-dot"></span>FULL ACCESS OFF</button>
+      <button id="speed-btn" class="mode-tab speed" aria-pressed="false" title="Skydive speed mode: Default looks carefully, Fastest moves quicker"><span class="tab-dot"></span>SPEED DEFAULT</button>
+      <button id="sessions-btn" class="mode-tab sessions" aria-expanded="false" title="Skydive session replay"><span class="tab-dot"></span>SESSIONS</button>
     </nav>
+
+    <section id="steer-bar" class="steer-bar hidden" aria-label="Steer the Skydive session">
+      <span class="steer-live">SKYDIVE LIVE</span>
+      <input id="steer-input" type="text" placeholder="Steer Midori mid-task..." autocomplete="off" />
+      <button id="steer-btn" type="button">Steer</button>
+      <button id="steer-stop-btn" type="button">Stop session</button>
+    </section>
+
+    <section id="sessions-panel" class="sessions-panel hidden" aria-label="Skydive session replay"></section>
 
     <div id="trusted-banner" class="trusted-banner hidden" role="alert">
       Trusted full access is ON. Commands, files, apps, mouse and keyboard run without an approval tap. Every action is logged. Tap FULL ACCESS to turn it off.

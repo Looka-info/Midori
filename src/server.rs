@@ -4,9 +4,13 @@ use crate::db::Database;
 use crate::llm::{
     base64_decode, base64_encode, OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT,
 };
+use crate::skydive::{
+    clear_annotation, clear_overlay, cursor_pos, frame_signature, is_sensitive_action,
+    show_session_banner, spawn_escape_watcher, SkydiveControl, SkydiveSpeed,
+};
 use crate::tools::{
-    computer_action, execute_tool, requires_approval, risk_level, summarize_action,
-    web_search_async, RiskLevel,
+    computer_action, execute_tool, list_ui_controls, requires_approval, risk_level,
+    summarize_action, web_search_async, RiskLevel,
 };
 use axum::{
     extract::{
@@ -32,6 +36,7 @@ pub struct AppState {
     pub db: Database,
     pub ollama: OllamaClient,
     pub events_tx: broadcast::Sender<Value>,
+    pub skydive: Arc<SkydiveControl>,
 }
 
 type WsOut = mpsc::UnboundedSender<Value>;
@@ -63,6 +68,11 @@ struct TrustedFullAccessReq {
 }
 
 #[derive(Deserialize)]
+struct SkydiveSpeedReq {
+    speed: String,
+}
+
+#[derive(Deserialize)]
 struct RenameChatReq {
     title: String,
 }
@@ -88,6 +98,12 @@ enum WsClientMsg {
     },
     #[serde(rename = "approval")]
     Approval { action_id: String, approved: bool },
+    #[serde(rename = "skydive_steer")]
+    SkydiveSteer { text: String },
+    #[serde(rename = "skydive_stop")]
+    SkydiveStop,
+    #[serde(rename = "prewarm")]
+    Prewarm,
     #[serde(rename = "security_scan")]
     SecurityScan {
         #[serde(default = "default_chat_id")]
@@ -103,6 +119,8 @@ enum WsClientMsg {
 struct StatusResp {
     online: bool,
     trusted_full_access: bool,
+    skydive_speed: String,
+    skydive_active: bool,
     models: Vec<String>,
     chat_model: String,
     coder_model: String,
@@ -125,6 +143,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/settings/trusted-full-access",
             post(set_trusted_full_access),
+        )
+        .route("/api/settings/skydive-speed", post(set_skydive_speed))
+        .route("/api/skydive/sessions", get(list_skydive_sessions))
+        .route(
+            "/api/skydive/sessions/{id}/steps",
+            get(list_skydive_steps),
         )
         .route("/api/chats", get(list_chats).post(create_chat))
         .route("/api/chats/{id}/rename", post(rename_chat))
@@ -214,6 +238,8 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
     Json(StatusResp {
         online: health.online,
         trusted_full_access: trusted_full_access(&state),
+        skydive_speed: skydive_speed(&state).as_str().to_string(),
+        skydive_active: state.skydive.is_active(),
         models: health.models,
         chat_model: state.config.chat_model.clone(),
         coder_model: state.config.coder_model.clone(),
@@ -257,6 +283,66 @@ async fn set_trusted_full_access(
             (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
                 .into_response()
         }
+    }
+}
+
+/// Skydive speed mode. The saved UI toggle wins; until it is used,
+/// MIDORI_SKYDIVE_SPEED in .env is the starting value.
+fn skydive_speed(state: &Arc<AppState>) -> SkydiveSpeed {
+    match state.db.get_setting("skydive_speed") {
+        Ok(Some(v)) => SkydiveSpeed::parse(Some(&v)),
+        _ => state.config.skydive_speed_default,
+    }
+}
+
+async fn set_skydive_speed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SkydiveSpeedReq>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    let speed = SkydiveSpeed::parse(Some(&body.speed));
+    match state.db.set_setting("skydive_speed", speed.as_str()) {
+        Ok(()) => {
+            let _ = state.events_tx.send(json!({
+                "type": "skydive_speed",
+                "speed": speed.as_str()
+            }));
+            Json(json!({ "ok": true, "skydive_speed": speed.as_str() })).into_response()
+        }
+        Err(e) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+                .into_response()
+        }
+    }
+}
+
+async fn list_skydive_sessions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.list_skydive_sessions(30) {
+        Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn list_skydive_steps(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.list_skydive_steps(&id) {
+        Ok(steps) => Json(json!({ "steps": steps })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -450,15 +536,47 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
         match parsed {
             WsClientMsg::Stop => {
-                if let Some(h) = active_turn.take() {
-                    h.abort();
-                    send_json(&ws_tx, json!({ "type": "stopped" })).await;
+                // During a Skydive session, stop cleanly through the
+                // session flag so the overlay and replay are closed
+                // properly. Aborting the task would skip that cleanup.
+                state.skydive.request_stop();
+                if !state.skydive.is_active() {
+                    if let Some(h) = active_turn.take() {
+                        h.abort();
+                    }
+                }
+                send_json(&ws_tx, json!({ "type": "stopped" })).await;
+            }
+            WsClientMsg::SkydiveSteer { text } => {
+                if state.skydive.push_steer(&text) {
+                    send_json(
+                        &ws_tx,
+                        json!({ "type": "status", "stage": "computer", "text": format!("Steering noted: {}", text.trim()) }),
+                    )
+                    .await;
+                } else {
+                    send_json(
+                        &ws_tx,
+                        json!({ "type": "status", "stage": "computer", "text": "No active Skydive session to steer." }),
+                    )
+                    .await;
                 }
             }
+            WsClientMsg::SkydiveStop => {
+                state.skydive.request_stop();
+                send_json(
+                    &ws_tx,
+                    json!({ "type": "status", "stage": "computer", "text": "Stopping the Skydive session..." }),
+                )
+                .await;
+            }
+            WsClientMsg::Prewarm => {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    st.ollama.prewarm_vision(&st.config).await;
+                });
+            }
             WsClientMsg::Chat { chat_id, text, image } => {
-                if let Some(h) = active_turn.take() {
-                    h.abort();
-                }
                 let trimmed = text.trim();
                 let image = image.filter(|i| !i.trim().is_empty());
                 if trimmed.is_empty() && image.is_none() {
@@ -469,6 +587,23 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 } else {
                     trimmed.to_string()
                 };
+                // Talking or typing during a Skydive session steers it,
+                // exactly like interrupting Skydive mid-task.
+                if state.skydive.is_active() && image.is_none() {
+                    let _ = state
+                        .db
+                        .add_message_in_chat(&chat_id, "user", &user_text, None, None);
+                    state.skydive.push_steer(&user_text);
+                    send_json(
+                        &ws_tx,
+                        json!({ "type": "status", "stage": "computer", "text": format!("Steering noted: {user_text}") }),
+                    )
+                    .await;
+                    continue;
+                }
+                if let Some(h) = active_turn.take() {
+                    h.abort();
+                }
                 let mut image_url: Option<String> = None;
                 if let Some(b64) = &image {
                     if b64.len() > 12_000_000 {
@@ -525,7 +660,17 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
             }
             WsClientMsg::Approval { action_id, approved } => {
-                handle_approval(&state, &ws_tx, &action_id, approved).await;
+                // Spawned, not awaited inline, so steer and stop
+                // messages are received while an approval-started
+                // computer task is running.
+                if let Some(h) = active_turn.take() {
+                    h.abort();
+                }
+                let st = state.clone();
+                let tx = ws_tx.clone();
+                active_turn = Some(tokio::spawn(async move {
+                    handle_approval(&st, &tx, &action_id, approved).await;
+                }));
             }
             WsClientMsg::SecurityScan {
                 chat_id,
@@ -559,7 +704,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     }
 
-    if let Some(h) = active_turn.take() {
+    if state.skydive.is_active() {
+        // Let the session loop exit through its cleanup path instead
+        // of aborting it mid-step.
+        state.skydive.request_stop();
+    } else if let Some(h) = active_turn.take() {
         h.abort();
     }
     writer.abort();
@@ -948,6 +1097,36 @@ async fn execute_risky_tool(
         let (result, ok) = run_security_scan(state, sender, target, objective).await;
         return (result, None, ok);
     }
+    // Skydive pauses before permanent deletion even when the owner has
+    // pre-approved everything else. Trusted mode keeps that one pause:
+    // a 5 second cancellable countdown for delete and shutdown.
+    if trusted
+        && (name == "delete_file"
+            || (name == "system_power"
+                && args.get("action").and_then(|v| v.as_str()) == Some("shutdown")))
+    {
+        let label = if name == "delete_file" {
+            format!(
+                "Deleting {}",
+                args.get("path").and_then(|v| v.as_str()).unwrap_or("file")
+            )
+        } else {
+            "Shutting down the PC".to_string()
+        };
+        match safety_countdown(state, sender, &label, 50.0, 50.0).await {
+            SafetyOutcome::Proceed => {}
+            SafetyOutcome::CancelledBySteer => {
+                return (
+                    format!("Cancelled by your steering note: {label} did not run."),
+                    None,
+                    false,
+                );
+            }
+            SafetyOutcome::Stopped => {
+                return (format!("Stopped: {label} did not run."), None, false);
+            }
+        }
+    }
     let screenshots_dir = state.config.screenshots_dir.clone();
     let tool_name = name.to_string();
     let args = args.clone();
@@ -1028,7 +1207,7 @@ async fn handle_approval(
     .await;
 }
 
-/* ---------- Computer use, Skydive style ---------- */
+/* ---------- Computer use: full Skydive clone session ---------- */
 
 fn parse_computer_action(raw: &str) -> Option<Value> {
     let start = raw.find('{')?;
@@ -1039,7 +1218,9 @@ fn parse_computer_action(raw: &str) -> Option<Value> {
     serde_json::from_str(&raw[start..=end]).ok()
 }
 
-async fn capture_screen_b64(state: &Arc<AppState>) -> Result<(String, Option<String>), String> {
+async fn capture_screen_bytes(
+    state: &Arc<AppState>,
+) -> Result<(Vec<u8>, Option<String>), String> {
     let screenshots_dir = state.config.screenshots_dir.clone();
     let shot = tokio::task::spawn_blocking(move || {
         execute_tool("take_screenshot", &json!({}), &screenshots_dir)
@@ -1054,90 +1235,428 @@ async fn capture_screen_b64(state: &Arc<AppState>) -> Result<(String, Option<Str
     let bytes = file
         .and_then(|path| std::fs::read(path).ok())
         .ok_or("Screenshot file could not be read")?;
-    Ok((base64_encode(&bytes), shot.image_url))
+    Ok((bytes, shot.image_url))
 }
 
-/// Look, act, look again. Every step reported live. 15 steps normally,
-/// 50 in trusted full-access mode.
-/// Returns (result text, final screenshot url, success).
+/// Percent bounds of a zoom crop, used to map coordinates the vision
+/// model returns inside the crop back to the full desktop.
+#[derive(Clone, Copy)]
+struct ZoomCrop {
+    left_pct: f64,
+    top_pct: f64,
+    width_pct: f64,
+    height_pct: f64,
+}
+
+fn map_zoom_coord(value: f64, crop: Option<ZoomCrop>, horizontal: bool) -> f64 {
+    match crop {
+        Some(c) if horizontal => c.left_pct + value.clamp(0.0, 100.0) / 100.0 * c.width_pct,
+        Some(c) => c.top_pct + value.clamp(0.0, 100.0) / 100.0 * c.height_pct,
+        None => value,
+    }
+}
+
+/// Prepare the frame for the vision model: optional zoom crop around a
+/// percent point, then resize to the speed mode's width. Falls back to
+/// the raw frame if decoding fails for any reason.
+fn prepare_vision_image(
+    bytes: &[u8],
+    max_width: u32,
+    zoom_center: Option<(f64, f64)>,
+) -> (String, Option<ZoomCrop>) {
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return (base64_encode(bytes), None);
+    };
+    let (full_w, full_h) = (img.width() as f64, img.height() as f64);
+    let (mut img, crop) = match zoom_center {
+        Some((cx, cy)) => {
+            let crop_w = (full_w * 0.4).max(64.0);
+            let crop_h = (full_h * 0.4).max(64.0);
+            let left = (cx / 100.0 * full_w - crop_w / 2.0).clamp(0.0, (full_w - crop_w).max(0.0));
+            let top = (cy / 100.0 * full_h - crop_h / 2.0).clamp(0.0, (full_h - crop_h).max(0.0));
+            let cropped = img.crop_imm(
+                left as u32,
+                top as u32,
+                crop_w as u32,
+                crop_h as u32,
+            );
+            let crop = ZoomCrop {
+                left_pct: left / full_w * 100.0,
+                top_pct: top / full_h * 100.0,
+                width_pct: crop_w / full_w * 100.0,
+                height_pct: crop_h / full_h * 100.0,
+            };
+            (cropped, Some(crop))
+        }
+        None => (img, None),
+    };
+    if img.width() > max_width {
+        let new_h = (img.height() as f64 * max_width as f64 / img.width() as f64) as u32;
+        img = img.resize(
+            max_width,
+            new_h.max(1),
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let mut png = Vec::new();
+    if img
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            image::ImageFormat::Png,
+        )
+        .is_err()
+    {
+        return (base64_encode(bytes), None);
+    }
+    (base64_encode(&png), crop)
+}
+
+enum SafetyOutcome {
+    Proceed,
+    CancelledBySteer,
+    Stopped,
+}
+
+/// Five second cancellable countdown before a sensitive action, with
+/// the warning drawn on the PC screen and reported to the phone.
+/// Stop cancels it. A steering note cancels just this action.
+async fn safety_countdown(
+    state: &Arc<AppState>,
+    sender: &WsOut,
+    label: &str,
+    x_pct: f64,
+    y_pct: f64,
+) -> SafetyOutcome {
+    // Claim the control slot when no session is running (trusted-mode
+    // delete/shutdown) so steering and stop can reach the countdown.
+    let claimed = state.skydive.begin("safety-countdown");
+    crate::skydive::annotate(
+        &state.config.data_dir,
+        x_pct,
+        y_pct,
+        &format!("{label} in 5s. Stop to cancel."),
+        6,
+    );
+    let mut outcome = SafetyOutcome::Proceed;
+    'countdown: for remaining in (1..=5).rev() {
+        send_json(
+            sender,
+            json!({
+                "type": "status",
+                "stage": "safety",
+                "text": format!("Safety pause: {label} in {remaining}s. Stop or steer to cancel.")
+            }),
+        )
+        .await;
+        for _ in 0..10 {
+            if state.skydive.stop_requested() {
+                outcome = SafetyOutcome::Stopped;
+                break 'countdown;
+            }
+            if state.skydive.has_steer() {
+                outcome = SafetyOutcome::CancelledBySteer;
+                break 'countdown;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    clear_annotation(&state.config.data_dir);
+    if claimed {
+        state.skydive.finish("safety-countdown");
+    }
+    outcome
+}
+
+/// Sleep that wakes early when the owner stops the session.
+async fn sleep_unless_stopped(state: &Arc<AppState>, millis: u64) -> bool {
+    let mut waited = 0;
+    while waited < millis {
+        if state.skydive.stop_requested() {
+            return true;
+        }
+        let slice = (millis - waited).min(100);
+        tokio::time::sleep(std::time::Duration::from_millis(slice)).await;
+        waited += slice;
+    }
+    state.skydive.stop_requested()
+}
+
+/// Full Skydive-style session: live frame loop with change detection,
+/// steering, overlay banner and annotations, mouse takeover, Escape
+/// twice to stop, speed modes, safety countdowns, and replay steps.
+/// Returns (result text, final screenshot url, success). Every exit
+/// path clears the overlay and closes the replay session.
 async fn run_computer_task(
     state: &Arc<AppState>,
     sender: &WsOut,
     task: &str,
     max_steps: usize,
 ) -> (String, Option<String>, bool) {
+    let session_id = format!("sky-{}", uuid::Uuid::new_v4());
+    if !state.skydive.begin(&session_id) {
+        return (
+            "A Skydive session is already running on your PC. Stop it first, or steer it."
+                .to_string(),
+            None,
+            false,
+        );
+    }
+    let speed = skydive_speed(state);
+    let _ = state
+        .db
+        .create_skydive_session(&session_id, task, speed.as_str());
+    show_session_banner(
+        &state.config.data_dir,
+        "Midori is using your PC. Move the mouse or press Esc twice to stop.",
+    );
+    spawn_escape_watcher(state.skydive.clone(), session_id.clone());
+    let started = json!({
+        "type": "skydive_session",
+        "state": "started",
+        "session_id": session_id,
+        "task": task,
+        "speed": speed.as_str()
+    });
+    let _ = state.events_tx.send(started.clone());
+    send_json(sender, started).await;
+
+    let (result, image_url, ok, status) =
+        run_skydive_session(state, sender, task, max_steps, &session_id).await;
+
+    clear_overlay(&state.config.data_dir);
+    let _ = state.db.finish_skydive_session(&session_id, status, &result);
+    state.skydive.finish(&session_id);
+    let ended = json!({
+        "type": "skydive_session",
+        "state": "ended",
+        "session_id": session_id,
+        "status": status,
+        "result": result
+    });
+    let _ = state.events_tx.send(ended.clone());
+    send_json(sender, ended).await;
+    (result, image_url, ok)
+}
+
+async fn run_skydive_session(
+    state: &Arc<AppState>,
+    sender: &WsOut,
+    task: &str,
+    max_steps: usize,
+    session_id: &str,
+) -> (String, Option<String>, bool, &'static str) {
     let mut history: Vec<String> = Vec::new();
+    let mut steering: Vec<String> = Vec::new();
     let mut latest_image: Option<String> = None;
+    let mut prev_signature: Option<u64> = None;
+    let mut expected_cursor: Option<(i32, i32)> = None;
+    let mut zoom_center: Option<(f64, f64)> = None;
+    let mut parse_failures = 0usize;
+    let mut last_was_wait = false;
 
     for step in 1..=max_steps {
+        if state.skydive.stop_requested() {
+            return (
+                format!("Skydive session stopped at step {step}. You are back in control."),
+                latest_image,
+                false,
+                "stopped",
+            );
+        }
+        for note in state.skydive.drain_steer() {
+            send_json(
+                sender,
+                json!({ "type": "status", "stage": "computer", "text": format!("Steering: {note}") }),
+            )
+            .await;
+            history.push(format!("Owner steering: {note}"));
+            steering.push(note);
+        }
+
+        let speed = skydive_speed(state);
         send_json(
             sender,
             json!({ "type": "status", "stage": "computer", "text": format!("Step {step}: looking at your screen") }),
         )
         .await;
 
-        let (b64, image_url) = match capture_screen_b64(state).await {
+        let (mut frame_bytes, image_url) = match capture_screen_bytes(state).await {
             Ok(pair) => pair,
-            Err(e) => return (format!("Computer task stopped: {e}"), latest_image, false),
+            Err(e) => {
+                return (
+                    format!("Computer task stopped: {e}"),
+                    latest_image,
+                    false,
+                    "failed",
+                )
+            }
         };
-        latest_image = image_url;
+        latest_image = image_url.clone();
+        let mut signature = frame_signature(&frame_bytes);
+
+        // Live-stream feel: if the screen has not changed since before
+        // the last action, the app may still be reacting. Wait once
+        // and look again instead of acting on a stale frame.
+        if prev_signature == Some(signature) && step > 1 && !last_was_wait {
+            send_json(
+                sender,
+                json!({ "type": "status", "stage": "computer", "text": format!("Step {step}: screen unchanged, waiting a moment") }),
+            )
+            .await;
+            if sleep_unless_stopped(state, speed.settle_ms()).await {
+                return (
+                    format!("Skydive session stopped at step {step}. You are back in control."),
+                    latest_image,
+                    false,
+                    "stopped",
+                );
+            }
+            if let Ok((bytes, url)) = capture_screen_bytes(state).await {
+                frame_bytes = bytes;
+                latest_image = url.clone();
+                signature = frame_signature(&frame_bytes);
+            }
+        }
+
+        let (vision_b64, crop) =
+            prepare_vision_image(&frame_bytes, speed.vision_max_width(), zoom_center);
+        zoom_center = None;
+
+        let ui_controls = if speed == SkydiveSpeed::Default {
+            tokio::task::spawn_blocking(list_ui_controls)
+                .await
+                .unwrap_or_else(|_| "UI controls unavailable.".to_string())
+        } else {
+            "(skipped on Fastest speed)".to_string()
+        };
 
         let history_text = if history.is_empty() {
             "None yet, this is the first step.".to_string()
         } else {
             history.join("\n")
         };
+        let steering_text = if steering.is_empty() {
+            "None.".to_string()
+        } else {
+            steering.join("\n")
+        };
         let raw = match state
             .ollama
-            .ask_vision_action(&state.config, task, &history_text, &b64)
+            .ask_vision_action(
+                &state.config,
+                task,
+                &history_text,
+                &steering_text,
+                &ui_controls,
+                &vision_b64,
+            )
             .await
         {
             Ok(r) => r,
-            Err(e) => return (format!("Computer task stopped: {e}"), latest_image, false),
+            Err(e) => {
+                return (
+                    format!("Computer task stopped: {e}"),
+                    latest_image,
+                    false,
+                    "failed",
+                )
+            }
         };
 
-        let Some(decision) = parse_computer_action(&raw) else {
+        if state.skydive.stop_requested() {
             return (
-                "Computer task stopped: my vision model did not return a clear action. Try again, or make the task smaller.".to_string(),
+                format!("Skydive session stopped at step {step}. You are back in control."),
                 latest_image,
                 false,
+                "stopped",
             );
+        }
+
+        let Some(decision) = parse_computer_action(&raw) else {
+            parse_failures += 1;
+            if parse_failures >= 2 {
+                return (
+                    "Computer task stopped: my vision model did not return a clear action. Try again, or make the task smaller."
+                        .to_string(),
+                    latest_image,
+                    false,
+                    "failed",
+                );
+            }
+            history.push(format!("{step}. Vision reply was unclear, looking again."));
+            continue;
         };
-        let action = decision
+        parse_failures = 0;
+
+        let mut action = decision
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .to_string();
+            .to_ascii_lowercase()
+            .replace('-', "_")
+            .replace(' ', "_");
+        if action == "press" || action == "hotkey" {
+            action = "key".to_string();
+        }
         let reason = decision
             .get("reason")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()
             .to_string();
+        let text = decision
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let raw_x = decision.get("x").and_then(|v| v.as_f64());
+        let raw_y = decision.get("y").and_then(|v| v.as_f64());
+        let x = raw_x.map(|v| map_zoom_coord(v, crop, true));
+        let y = raw_y.map(|v| map_zoom_coord(v, crop, false));
+        let x2 = decision
+            .get("x2")
+            .and_then(|v| v.as_f64())
+            .map(|v| map_zoom_coord(v, crop, true));
+        let y2 = decision
+            .get("y2")
+            .and_then(|v| v.as_f64())
+            .map(|v| map_zoom_coord(v, crop, false));
+        let key = decision
+            .get("key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                decision.get("keys").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+            });
+        let amount = decision
+            .get("amount")
+            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)));
 
-        if action == "done" {
-            let summary = if reason.is_empty() {
-                "Done.".to_string()
-            } else {
-                reason
-            };
-            return (
-                format!("Computer task done in {step} step(s): {summary}"),
-                latest_image,
-                true,
+        // Steering that arrived while the vision model was thinking
+        // cancels the pending action and replans with the new note.
+        let new_steer = state.skydive.drain_steer();
+        if !new_steer.is_empty() && action != "done" {
+            for note in new_steer {
+                send_json(
+                    sender,
+                    json!({ "type": "status", "stage": "computer", "text": format!("Steering: {note}") }),
+                )
+                .await;
+                history.push(format!("Owner steering: {note}"));
+                steering.push(note);
+            }
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                &action,
+                &format!("Cancelled by owner steering. Was: {reason}"),
+                latest_image.as_deref(),
             );
-        }
-        if action == "fail" {
-            let why = if reason.is_empty() {
-                "I got stuck on screen.".to_string()
-            } else {
-                reason
-            };
-            return (
-                format!("Computer task stopped at step {step}: {why}"),
-                latest_image,
-                false,
-            );
+            continue;
         }
 
         let label = if reason.is_empty() {
@@ -1151,23 +1670,207 @@ async fn run_computer_task(
         )
         .await;
 
-        let x = decision.get("x").and_then(|v| v.as_f64());
-        let y = decision.get("y").and_then(|v| v.as_f64());
-        let text = decision
-            .get("text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let key = decision
-            .get("key")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let amount = decision.get("amount").and_then(|v| v.as_i64());
+        if action == "done" {
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                "done",
+                &reason,
+                latest_image.as_deref(),
+            );
+            let summary = if reason.is_empty() {
+                "Done.".to_string()
+            } else {
+                reason
+            };
+            return (
+                format!("Computer task done in {step} step(s): {summary}"),
+                latest_image,
+                true,
+                "done",
+            );
+        }
+        if action == "fail" {
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                "fail",
+                &reason,
+                latest_image.as_deref(),
+            );
+            let why = if reason.is_empty() {
+                "I got stuck on screen.".to_string()
+            } else {
+                reason
+            };
+            return (
+                format!("Computer task stopped at step {step}: {why}"),
+                latest_image,
+                false,
+                "failed",
+            );
+        }
+
+        if action == "annotate" {
+            let note = text
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| reason.clone());
+            crate::skydive::annotate(
+                &state.config.data_dir,
+                x.unwrap_or(50.0),
+                y.unwrap_or(50.0),
+                &note,
+                6,
+            );
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                "annotate",
+                &note,
+                latest_image.as_deref(),
+            );
+            history.push(format!("{step}. annotate {note}"));
+            last_was_wait = false;
+            if sleep_unless_stopped(state, 600).await {
+                return (
+                    format!("Skydive session stopped at step {step}. You are back in control."),
+                    latest_image,
+                    false,
+                    "stopped",
+                );
+            }
+            continue;
+        }
+
+        if action == "zoom" {
+            zoom_center = Some((x.unwrap_or(50.0), y.unwrap_or(50.0)));
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                "zoom",
+                &reason,
+                latest_image.as_deref(),
+            );
+            history.push(format!(
+                "{step}. zoom around {:.0},{:.0} {}",
+                x.unwrap_or(50.0),
+                y.unwrap_or(50.0),
+                reason
+            ));
+            last_was_wait = true;
+            continue;
+        }
+
+        if action == "wait" {
+            let _ = state.db.add_skydive_step(
+                session_id,
+                step as i64,
+                "wait",
+                &reason,
+                latest_image.as_deref(),
+            );
+            history.push(format!("{step}. wait {reason}"));
+            last_was_wait = true;
+            let wait_ms = amount
+                .map(|a| (a.clamp(1, 5) as u64) * 1000)
+                .unwrap_or(1200);
+            if sleep_unless_stopped(state, wait_ms).await {
+                return (
+                    format!("Skydive session stopped at step {step}. You are back in control."),
+                    latest_image,
+                    false,
+                    "stopped",
+                );
+            }
+            continue;
+        }
+
+        // Mouse takeover: if the cursor is far from where Midori left
+        // it, the owner grabbed the mouse. Hand control back at once.
+        if let (Some(expected), Some(now)) = (expected_cursor, cursor_pos()) {
+            let dx = (now.0 - expected.0) as f64;
+            let dy = (now.1 - expected.1) as f64;
+            if (dx * dx + dy * dy).sqrt() > 140.0 {
+                let _ = state.db.add_skydive_step(
+                    session_id,
+                    step as i64,
+                    "takeover",
+                    "Owner moved the mouse",
+                    latest_image.as_deref(),
+                );
+                return (
+                    format!(
+                        "You took the mouse back at step {step}, so I stopped. The session replay is saved if you want to see where I got to."
+                    ),
+                    latest_image,
+                    false,
+                    "stopped",
+                );
+            }
+        }
+
+        // Safety pause before send, submit, delete, pay and friends.
+        if is_sensitive_action(&action, &reason, text.as_deref()) {
+            let pause_label = if reason.is_empty() {
+                format!("Sensitive action: {action}")
+            } else {
+                reason.clone()
+            };
+            match safety_countdown(
+                state,
+                sender,
+                &pause_label,
+                x.unwrap_or(50.0),
+                y.unwrap_or(50.0),
+            )
+            .await
+            {
+                SafetyOutcome::Proceed => {}
+                SafetyOutcome::CancelledBySteer => {
+                    for note in state.skydive.drain_steer() {
+                        history.push(format!("Owner steering: {note}"));
+                        steering.push(note);
+                    }
+                    let _ = state.db.add_skydive_step(
+                        session_id,
+                        step as i64,
+                        &action,
+                        &format!("Safety pause cancelled by steering. Was: {reason}"),
+                        latest_image.as_deref(),
+                    );
+                    history.push(format!("{step}. {action} cancelled at the safety pause."));
+                    continue;
+                }
+                SafetyOutcome::Stopped => {
+                    return (
+                        format!(
+                            "Stopped at the safety pause on step {step}. Nothing was sent or deleted."
+                        ),
+                        latest_image,
+                        false,
+                        "stopped",
+                    );
+                }
+            }
+        }
+
+        let _ = state.db.add_skydive_step(
+            session_id,
+            step as i64,
+            &action,
+            &reason,
+            latest_image.as_deref(),
+        );
+        prev_signature = Some(signature);
         let action_clone = action.clone();
         let done = tokio::task::spawn_blocking(move || {
             computer_action(
                 &action_clone,
                 x,
                 y,
+                x2,
+                y2,
                 text.as_deref(),
                 key.as_deref(),
                 amount,
@@ -1179,7 +1882,11 @@ async fn run_computer_task(
             Ok(Ok(_)) => {
                 history.push(format!(
                     "{step}. {action} {}",
-                    if reason.is_empty() { String::new() } else { format!("({reason})") }
+                    if reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!("({reason})")
+                    }
                 ));
             }
             Ok(Err(e)) => {
@@ -1187,6 +1894,7 @@ async fn run_computer_task(
                     format!("Computer task stopped at step {step}: {e}"),
                     latest_image,
                     false,
+                    "failed",
                 );
             }
             Err(e) => {
@@ -1194,12 +1902,27 @@ async fn run_computer_task(
                     format!("Computer task stopped at step {step}: {e}"),
                     latest_image,
                     false,
+                    "failed",
                 );
             }
         }
 
-        // Let the UI settle before the next look.
-        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        if matches!(
+            action.as_str(),
+            "click" | "double_click" | "right_click" | "drag" | "move" | "type" | "scroll"
+        ) {
+            expected_cursor = cursor_pos();
+        }
+        last_was_wait = false;
+
+        if sleep_unless_stopped(state, speed.settle_ms()).await {
+            return (
+                format!("Skydive session stopped at step {step}. You are back in control."),
+                latest_image,
+                false,
+                "stopped",
+            );
+        }
     }
 
     (
@@ -1208,6 +1931,7 @@ async fn run_computer_task(
         ),
         latest_image,
         false,
+        "failed",
     )
 }
 

@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod llm;
 mod server;
+mod skydive;
 mod tools;
 mod tray;
 
@@ -52,6 +53,7 @@ fn main() {
         db,
         ollama,
         events_tx,
+        skydive: Arc::new(skydive::SkydiveControl::new()),
     });
 
     // Run Tokio + Axum server + reminder ticker on a background thread
