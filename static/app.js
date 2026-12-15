@@ -116,6 +116,7 @@ function showEmptyState() {
       <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
       <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot my PC</button>
       <button class="chip" data-prompt="List top running processes">Running apps</button>
+      <button class="chip" data-prompt="Pause or play my music">Pause music</button>
       <button class="chip" data-prompt="What can you do?">What can you do?</button>
     </div>`;
   chatColumn.appendChild(el);

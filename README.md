@@ -48,3 +48,19 @@ tap it with nothing heard to end the voice conversation. Typing also ends it.
   open Midori through Tailscale HTTPS, or in Android Chrome open
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add
   `http://<PC-IP>:8420`, relaunch Chrome, and allow the microphone.
+
+## PC control
+
+Midori can run your PC from chat or voice. Try: "pause the music", "next
+song", "volume up", "set volume to 40", "mute", "what is on my clipboard",
+"copy my portfolio link to the clipboard", "run git status in my project".
+
+- **Instant, no approval:** media play/pause, next, previous, stop; volume
+  up, down, mute, and set to an approximate percent; reading the clipboard.
+  Media and volume use the real Windows media keys, so they work with
+  Spotify, YouTube, VLC, and anything else that listens to those keys.
+- **Needs your approval tap on the phone:** copying text to the clipboard,
+  and running a terminal command. The approval card shows the exact text or
+  command before anything happens. Commands run through `cmd`, time out
+  after 30 seconds by default (max 120), and return their output and exit
+  code to the chat.

@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 use xcap::Monitor;
 
@@ -26,6 +29,9 @@ pub fn risk_level(tool_name: &str) -> RiskLevel {
         | "read_file"
         | "search_files"
         | "list_processes"
+        | "media_control"
+        | "volume_control"
+        | "clipboard_read"
         | "ask_coder" => RiskLevel::Safe,
         _ => RiskLevel::Risky,
     }
@@ -53,6 +59,15 @@ pub fn summarize_action(tool_name: &str, args: &Value) -> String {
             "System power action: {}",
             args.get("action").and_then(|v| v.as_str()).unwrap_or("?")
         ),
+        "run_command" => format!(
+            "Run command: {}",
+            args.get("command").and_then(|v| v.as_str()).unwrap_or("?")
+        ),
+        "clipboard_write" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let preview: String = text.chars().take(80).collect();
+            format!("Copy to clipboard: {preview}")
+        }
         _ => format!("Run {tool_name} with {args}"),
     }
 }
@@ -216,6 +231,74 @@ pub fn ollama_tool_schemas() -> Value {
                     "required": ["action"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "media_control",
+                "description": "Control music or video playback on the Windows PC with media keys: play or pause, next track, previous track, or stop.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["play_pause", "next", "previous", "stop"] }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "volume_control",
+                "description": "Change the Windows PC volume: up, down, mute toggle, or set to an approximate level percent. Each up or down step is about 2 percent.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["up", "down", "mute", "set"] },
+                        "steps": { "type": "integer", "description": "Steps for up or down, default 5 (about 10 percent)" },
+                        "level": { "type": "integer", "description": "Target volume percent 0 to 100, only for set" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clipboard_read",
+                "description": "Read the current text on the Windows PC clipboard.",
+                "parameters": { "type": "object", "properties": {}, "required": [] }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clipboard_write",
+                "description": "Copy text to the Windows PC clipboard so the user can paste it. Requires user approval on phone.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "Text to copy to the clipboard" }
+                    },
+                    "required": ["text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "Run a Windows terminal command (cmd) on the PC and return its output. Requires user approval on phone. Prefer the dedicated safe tools when one fits. Use for things like git status, ipconfig, ping, dir, or starting a dev server check.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "The cmd command to run" },
+                        "cwd": { "type": "string", "description": "Optional working directory" },
+                        "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds, default 30, max 120" }
+                    },
+                    "required": ["command"]
+                }
+            }
         }
     ])
 }
@@ -362,8 +445,272 @@ pub fn execute_tool(tool_name: &str, args: &Value, screenshots_dir: &Path) -> Re
                 image_url: None,
             })
         }
+        "media_control" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'action'")?;
+            Ok(ToolOutput {
+                text: media_control(action)?,
+                image_url: None,
+            })
+        }
+        "volume_control" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'action'")?;
+            let steps = args.get("steps").and_then(|v| v.as_u64()).unwrap_or(5);
+            let level = args.get("level").and_then(|v| v.as_u64());
+            Ok(ToolOutput {
+                text: volume_control(action, steps, level)?,
+                image_url: None,
+            })
+        }
+        "clipboard_read" => Ok(ToolOutput {
+            text: clipboard_read()?,
+            image_url: None,
+        }),
+        "clipboard_write" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'text'")?;
+            Ok(ToolOutput {
+                text: clipboard_write(text)?,
+                image_url: None,
+            })
+        }
+        "run_command" => {
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing 'command'")?;
+            let cwd = args.get("cwd").and_then(|v| v.as_str());
+            let timeout = args
+                .get("timeout_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30)
+                .clamp(1, 120);
+            Ok(ToolOutput {
+                text: run_command(command, cwd, timeout)?,
+                image_url: None,
+            })
+        }
         _ => Err(format!("Unknown tool: {tool_name}")),
     }
+}
+
+/* ---------- PC control: media, volume, clipboard, commands ---------- */
+
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW, no console flash
+    }
+    cmd
+}
+
+/// Press a Windows virtual key `times` times through PowerShell keybd_event.
+fn send_virtual_key(vk: u16, times: usize) -> Result<(), String> {
+    let script = format!(
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; \
+         public class MidoriKeys {{ [DllImport(\"user32.dll\")] public static extern void \
+         keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }}'; \
+         for ($i = 0; $i -lt {times}; $i++) {{ \
+         [MidoriKeys]::keybd_event({vk}, 0, 0, [UIntPtr]::Zero); \
+         [MidoriKeys]::keybd_event({vk}, 0, 2, [UIntPtr]::Zero); \
+         Start-Sleep -Milliseconds 30 }}"
+    );
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("Media key failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Media key failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+fn media_control(action: &str) -> Result<String, String> {
+    // Virtual key codes: play/pause B3, next B0, previous B1, stop B2.
+    let (vk, label) = match action {
+        "play_pause" => (0xB3, "Play or pause sent"),
+        "next" => (0xB0, "Next track sent"),
+        "previous" => (0xB1, "Previous track sent"),
+        "stop" => (0xB2, "Stop sent"),
+        _ => return Err(format!("Unknown media action: {action}")),
+    };
+    send_virtual_key(vk, 1)?;
+    Ok(label.to_string())
+}
+
+fn volume_control(action: &str, steps: u64, level: Option<u64>) -> Result<String, String> {
+    // Virtual key codes: mute AD, volume down AE, volume up AF.
+    // Each press moves Windows volume by about 2 percent.
+    match action {
+        "mute" => {
+            send_virtual_key(0xAD, 1)?;
+            Ok("Mute toggled".to_string())
+        }
+        "up" | "down" => {
+            let steps = steps.clamp(1, 50) as usize;
+            send_virtual_key(if action == "up" { 0xAF } else { 0xAE }, steps)?;
+            Ok(format!(
+                "Volume {action} by about {} percent",
+                steps * 2
+            ))
+        }
+        "set" => {
+            let level = level.ok_or("Missing 'level' for volume set")?.min(100);
+            // Walk to zero first, then up to the target. Approximate.
+            send_virtual_key(0xAE, 50)?;
+            let up_steps = (level / 2) as usize;
+            if up_steps > 0 {
+                send_virtual_key(0xAF, up_steps)?;
+            }
+            Ok(format!("Volume set to about {level} percent"))
+        }
+        _ => Err(format!("Unknown volume action: {action}")),
+    }
+}
+
+fn clipboard_read() -> Result<String, String> {
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+        .output()
+        .map_err(|e| format!("Clipboard read failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Clipboard read failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    if text.trim().is_empty() {
+        Ok("(clipboard is empty or does not hold text)".to_string())
+    } else if text.len() > 4000 {
+        let cut: String = text.chars().take(4000).collect();
+        Ok(format!("{cut}\n\n...[truncated at 4000 chars]"))
+    } else {
+        Ok(text)
+    }
+}
+
+fn clipboard_write(text: &str) -> Result<String, String> {
+    // Pass the text through an environment variable, never through quoting.
+    let out = hidden_command("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Set-Clipboard -Value $env:MIDORI_CLIPBOARD_TEXT",
+        ])
+        .env("MIDORI_CLIPBOARD_TEXT", text)
+        .output()
+        .map_err(|e| format!("Clipboard write failed: {e}"))?;
+    if out.status.success() {
+        Ok(format!("Copied {} characters to the clipboard", text.len()))
+    } else {
+        Err(format!(
+            "Clipboard write failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+fn run_command(command: &str, cwd: Option<&str>, timeout_secs: u64) -> Result<String, String> {
+    let mut cmd = hidden_command("cmd");
+    cmd.args(["/C", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start command: {e}"))?;
+
+    // Read both pipes on threads so a chatty command cannot deadlock.
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    for (is_stdout, pipe) in [
+        (true, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+        (false, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+    ] {
+        if let Some(mut pipe) = pipe {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = pipe.read_to_string(&mut buf);
+                let _ = tx.send((is_stdout, buf));
+            });
+        }
+    }
+    drop(tx);
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("Command wait failed: {e}")),
+        }
+    };
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    while let Ok((is_stdout, text)) = rx.recv_timeout(Duration::from_secs(2)) {
+        if is_stdout {
+            stdout = text;
+        } else {
+            stderr = text;
+        }
+        if !stdout.is_empty() && !stderr.is_empty() {
+            break;
+        }
+    }
+
+    let mut combined = String::new();
+    match status {
+        Some(s) => combined.push_str(&format!(
+            "Exit code: {}\n",
+            s.code().map(|c| c.to_string()).unwrap_or_else(|| "unknown".into())
+        )),
+        None => combined.push_str(&format!(
+            "Timed out after {timeout_secs}s and was stopped.\n"
+        )),
+    }
+    if !stdout.trim().is_empty() {
+        combined.push_str(stdout.trim_end());
+        combined.push('\n');
+    }
+    if !stderr.trim().is_empty() {
+        combined.push_str("[stderr]\n");
+        combined.push_str(stderr.trim_end());
+        combined.push('\n');
+    }
+    if combined.trim().lines().count() <= 1 {
+        combined.push_str("(no output)\n");
+    }
+    if combined.len() > 8000 {
+        let cut: String = combined.chars().take(8000).collect();
+        combined = format!("{cut}\n...[truncated at 8000 chars]");
+    }
+    Ok(combined.trim_end().to_string())
 }
 
 pub fn get_system_stats() -> String {
@@ -544,6 +891,11 @@ mod tests {
         assert_eq!(risk_level("write_file"), RiskLevel::Risky);
         assert_eq!(risk_level("delete_file"), RiskLevel::Risky);
         assert_eq!(risk_level("kill_process"), RiskLevel::Risky);
+        assert_eq!(risk_level("media_control"), RiskLevel::Safe);
+        assert_eq!(risk_level("volume_control"), RiskLevel::Safe);
+        assert_eq!(risk_level("clipboard_read"), RiskLevel::Safe);
+        assert_eq!(risk_level("clipboard_write"), RiskLevel::Risky);
+        assert_eq!(risk_level("run_command"), RiskLevel::Risky);
     }
 
     #[test]
