@@ -45,6 +45,13 @@ enum WsClientMsg {
     },
     #[serde(rename = "approval")]
     Approval { action_id: String, approved: bool },
+    #[serde(rename = "security_scan")]
+    SecurityScan {
+        target: String,
+        #[serde(default)]
+        objective: String,
+        authorized: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -264,6 +271,34 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             }
             WsClientMsg::Approval { action_id, approved } => {
                 handle_approval(&state, &mut sender, &action_id, approved).await;
+            }
+            WsClientMsg::SecurityScan {
+                target,
+                objective,
+                authorized,
+            } => {
+                if !authorized {
+                    send_json(
+                        &mut sender,
+                        json!({ "type": "error", "text": "Security mode needs your authorization confirmation: only scan targets you own or are authorized to test." }),
+                    )
+                    .await;
+                    continue;
+                }
+                let label = format!("Security scan: {target}");
+                let _ = state.db.add_message("user", &label, None, None);
+                let (result, ok) =
+                    run_security_scan(&state, &mut sender, &target, &objective).await;
+                let _ = state.db.add_message("assistant", &result, Some("system"), None);
+                send_json(
+                    &mut sender,
+                    json!({
+                        "type": "security_result",
+                        "status": if ok { "executed" } else { "failed" },
+                        "result": result
+                    }),
+                )
+                .await;
             }
         }
     }
@@ -592,6 +627,38 @@ async fn handle_approval(
         return;
     }
 
+    if action.tool_name == "security_scan" {
+        let target = args
+            .get("target")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let objective = args
+            .get("objective")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (result, ok) = run_security_scan(state, sender, &target, &objective).await;
+        let status = if ok { "executed" } else { "failed" };
+        let _ = state
+            .db
+            .update_action_status(action_id, status, Some(&result));
+        let _ = state
+            .db
+            .add_message("assistant", &result, Some("system"), None);
+        send_json(
+            sender,
+            json!({
+                "type": "action_result",
+                "action_id": action_id,
+                "status": status,
+                "result": result
+            }),
+        )
+        .await;
+        return;
+    }
+
     let screenshots_dir = state.config.screenshots_dir.clone();
     let tool_name = action.tool_name.clone();
     let res = tokio::task::spawn_blocking(move || execute_tool(&tool_name, &args, &screenshots_dir))
@@ -841,4 +908,68 @@ mod computer_tests {
         assert_eq!(v["action"], "done");
         assert!(parse_computer_action("no json here").is_none());
     }
+}
+
+/* ---------- Security mode, Decepticon style ---------- */
+
+async fn run_security_scan(
+    state: &Arc<AppState>,
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    target_raw: &str,
+    objective: &str,
+) -> (String, bool) {
+    let Some(host) = crate::tools::clean_target(target_raw) else {
+        return (
+            "Security scan stopped: give me one valid host, like example.com.".to_string(),
+            false,
+        );
+    };
+
+    for phase in [
+        format!("Recon agent: resolving {host} and mapping open ports"),
+        "Web agent: HTTPS headers, redirect, exposed files".to_string(),
+        "Orchestrator: ranking findings by severity".to_string(),
+    ] {
+        send_json(
+            sender,
+            json!({ "type": "status", "stage": "security", "text": phase }),
+        )
+        .await;
+    }
+
+    let host_clone = host.clone();
+    let report = match tokio::task::spawn_blocking(move || {
+        crate::tools::security_scan_native(&host_clone)
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return (format!("Security scan failed: {e}"), false),
+    };
+
+    send_json(
+        sender,
+        json!({ "type": "status", "stage": "security", "text": "Analyst agent: Midori is writing the verdict" }),
+    )
+    .await;
+
+    let objective_line = if objective.trim().is_empty() {
+        "General security posture check.".to_string()
+    } else {
+        objective.trim().to_string()
+    };
+    let verdict = state
+        .ollama
+        .ask_chat(
+            &state.config,
+            "You are Midori's security analyst for an authorized test. Read the native scan findings and write a short verdict: overall risk in one line, the top fixes in priority order, and the next authorized check worth running. Be direct, no fluff, never invent findings that are not in the report.",
+            &format!("Objective: {objective_line}\n\n{report}"),
+        )
+        .await
+        .unwrap_or_else(|e| format!("Analyst verdict unavailable ({e}). The raw findings above still stand."));
+
+    (
+        format!("{report}\n### Analyst verdict\n\n{verdict}"),
+        true,
+    )
 }

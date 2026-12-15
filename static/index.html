@@ -45,6 +45,38 @@
       </div>
     </header>
 
+    <nav class="mode-tabs" aria-label="Midori modes">
+      <button id="tab-chat" class="mode-tab active" aria-pressed="true"><span class="tab-dot"></span>CHAT</button>
+      <button id="tab-security" class="mode-tab red" aria-pressed="false"><span class="tab-dot"></span>SECURITY</button>
+      <span class="mode-meta" id="mode-meta">LOCAL GPU · NO CLOUD</span>
+    </nav>
+
+    <section id="security-panel" class="security-panel hidden" aria-label="Security operation">
+      <div class="sec-head">
+        <span class="sec-title">OPERATION</span>
+        <span class="sec-badge">AUTHORIZED ONLY</span>
+      </div>
+      <div class="sec-grid">
+        <label class="sec-field">
+          <span>TARGET HOST</span>
+          <input id="sec-target" type="text" placeholder="your-site.com" autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="sec-field">
+          <span>OBJECTIVE</span>
+          <input id="sec-objective" type="text" placeholder="Check my site security posture" autocomplete="off" />
+        </label>
+      </div>
+      <div class="sec-phases" aria-hidden="true">
+        <span>ORCHESTRATOR</span><span>RECON AGENT</span><span>WEB AGENT</span><span>ANALYST</span>
+      </div>
+      <label class="sec-auth">
+        <input id="sec-authorized" type="checkbox" />
+        <span>I own this target or I am authorized to test it. Scope is this one host.</span>
+      </label>
+      <button id="sec-start" class="btn-sec" disabled>START OPERATION</button>
+      <p class="sec-note">Native checks on your PC: DNS, open ports, HTTPS headers, exposed files. Your abliterated model writes the verdict. No brute force, no exploitation.</p>
+    </section>
+
     <main id="chat-log" class="chat-log" aria-live="polite">
       <div id="chat-column" class="chat-column"></div>
     </main>

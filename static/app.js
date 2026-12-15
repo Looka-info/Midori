@@ -168,6 +168,12 @@ function connectWs() {
       endLive("Waiting for your approval");
       appendApprovalCard(data);
       speak(`Approval needed. ${data.summary}`);
+    } else if (data.type === "security_result") {
+      endLive("Operation complete");
+      appendMessage("assistant", data.result, "system", null);
+      speakReply(data.status === "executed" ? "Operation complete. Findings are in the chat." : "Operation stopped. Details are in the chat.");
+      const startBtn = document.getElementById("sec-start");
+      if (startBtn) startBtn.disabled = false;
     } else if (data.type === "action_result") {
       endLive("Done");
       appendMessage("assistant", data.result, "system", data.image_url || null);
@@ -259,7 +265,7 @@ function addStep(text, stage) {
   }
   const step = document.createElement("div");
   step.className = "step active";
-  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : stage === "vision" ? "◉" : stage === "computer" ? "⌖" : "✦";
+  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : stage === "vision" ? "◉" : stage === "computer" ? "⌖" : stage === "security" ? "⬢" : "✦";
   step.innerHTML = `<span class="step-icon">${icon}</span><span></span>`;
   step.lastElementChild.textContent = text;
   live.steps.appendChild(step);
@@ -769,3 +775,51 @@ msgInput.addEventListener("keydown", (e) => {
 
 syncComposer();
 init();
+
+/* ---------- Decepticon console: modes and security operation ---------- */
+const tabChat = document.getElementById("tab-chat");
+const tabSecurity = document.getElementById("tab-security");
+const securityPanel = document.getElementById("security-panel");
+const secTarget = document.getElementById("sec-target");
+const secObjective = document.getElementById("sec-objective");
+const secAuthorized = document.getElementById("sec-authorized");
+const secStart = document.getElementById("sec-start");
+
+function setMode(security) {
+  document.body.classList.toggle("security-mode", security);
+  securityPanel.classList.toggle("hidden", !security);
+  tabChat.classList.toggle("active", !security);
+  tabSecurity.classList.toggle("active", security);
+  tabChat.setAttribute("aria-pressed", String(!security));
+  tabSecurity.setAttribute("aria-pressed", String(security));
+  if (security) secTarget.focus();
+}
+tabChat.addEventListener("click", () => setMode(false));
+tabSecurity.addEventListener("click", () => setMode(true));
+
+function updateSecStart() {
+  secStart.disabled = !(secTarget.value.trim() && secAuthorized.checked);
+}
+secTarget.addEventListener("input", updateSecStart);
+secAuthorized.addEventListener("change", updateSecStart);
+
+secStart.addEventListener("click", () => {
+  const target = secTarget.value.trim();
+  if (!target || !secAuthorized.checked) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    appendMessage("assistant", "Not connected to your PC yet. Give it a second and try again.", "system", null);
+    return;
+  }
+  removeEmptyState();
+  appendUser(`Security operation: ${target}`, null);
+  startLive();
+  addStep("security", `Operation started: ${target}`);
+  secStart.disabled = true;
+  ws.send(JSON.stringify({
+    type: "security_scan",
+    target,
+    objective: secObjective.value.trim(),
+    authorized: true,
+  }));
+  scrollToBottom();
+});

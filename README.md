@@ -42,6 +42,7 @@ account, no API key, nothing leaves your PC.
 | 📋 **Clipboard** | Read your clipboard, or copy text to it with your approval | "Copy my portfolio link" |
 | 🖥️ **PC** | CPU, GPU, RAM and disk stats, screenshots, files, processes, open apps | "Check my GPU stats" |
 | ⌨️ **Terminal** | Run commands and bring back the output, only after your approval tap | "Run git status in my project" |
+| 🛡️ **Security mode** | Decepticon style operator console: authorized recon, ports, headers, exposed files, findings ranked by severity, verdict by your own model | Open SECURITY tab, name your target |
 | 🖱️ **Computer use** | Skydive style: she looks at your screen, clicks, types, and scrolls step by step until the task is done | "Open the browser and search today's AI news" |
 | 🧑‍💻 **Coding** | A dedicated coder model handles code questions | "Write a debounce function" |
 
@@ -186,6 +187,30 @@ The vision model is a separate download, about 3.2 GB. Run
 missing, Midori tells you exactly that instead of guessing what a photo
 shows. Everything stays local: photos are never uploaded anywhere.
 
+## Security mode, Decepticon style
+
+The main UI is an operator console inspired by
+[Decepticon](https://github.com/BitterSecurity/Decepticon): grid backdrop,
+monospace labels, CHAT and SECURITY mode tabs. Flip to **SECURITY** and the
+console turns red with an operation panel: target host, objective, phase
+chips (recon, web checks, findings, verdict), and an authorization lock.
+
+Scope is strict by design: **one host, yours or authorized, confirmed by
+your checkbox** before anything runs. Native checks run on your PC with no
+Docker: DNS resolution, 16 common ports, HTTPS security headers, HTTP to
+HTTPS redirect, fingerprint headers, CORS, and exposed file status
+(`/.env`, `/.git/HEAD`, backups, admin and login paths; status only, bodies
+of sensitive paths are never downloaded). Findings are ranked Critical to
+Info, then your own abliterated model writes the analyst verdict: overall
+risk, top fixes, next authorized check.
+
+You can also just ask in chat: "scan my site mumer.info". She shows an
+approval card first, same as every risky tool. There is no brute force, no
+credential attacks, and no exploitation in security mode; it is recon and
+exposure auditing for systems you are allowed to test, CTFs, and your own
+projects. Full Decepticon kill chains need their Docker stack and a strong
+cloud model; Midori keeps this mode local, light, and on your models.
+
 ## Computer use, Skydive style
 
 Midori can use your PC like a person, the way ChatGPT Skydive drives a Mac.
@@ -236,6 +261,7 @@ and wait for your tap.
 | `list_dir`, `read_file`, `search_files` | Browse and read files | Instant |
 | `list_processes` | Top running processes | Instant |
 | `ask_coder` | Hand a coding task to the coder model | Instant |
+| `security_scan` | Authorized checks on one host: DNS, ports, headers, exposed files | **Your tap** |
 | `computer_task` | Use the PC like a person: look, click, type, scroll, up to 15 steps | **Your tap** |
 | `clipboard_write` | Copy text to your clipboard | **Your tap** |
 | `run_command` | Run a `cmd` command, output and exit code returned, 30s default timeout (max 120s) | **Your tap** |
@@ -323,6 +349,7 @@ Midori/
 - [x] Eyes: photo sending and look at screen
 - [x] Refined glass UI with time-aware greeting
 - [x] Computer use: Skydive style look, click, type loop
+- [x] Security mode: Decepticon style console, authorized scans, model verdict
 - [ ] Long term memory across chats
 - [ ] Web search with sources
 - [ ] Reminders and timers she speaks aloud

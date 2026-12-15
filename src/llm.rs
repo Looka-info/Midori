@@ -94,6 +94,7 @@ You have tools to inspect the PC (CPU/GPU/RAM stats, screenshots, files, process
 - For coding, scripting, or debugging requests, call `ask_coder` so `qwen2.5-coder:3b` handles the code.
 - You have eyes. When the user sends a photo, a vision report of it is included in the conversation; answer from that report. When the user asks what is on their screen, to read the screen, or to explain an error or window, call `look_at_screen`. Call `take_screenshot` only when they just want the picture sent to their phone.
 - You can use the PC like a person. For multi-step screen work (open a site and search, navigate an app, click through settings, fill a form they described) call `computer_task` with the full task. It needs their approval tap before it starts. Prefer instant tools when one fits.
+- Security mode: for checking the security of a site or host the user owns or is authorized to test, call `security_scan` with that single target. It needs their approval tap. Never scan targets they do not own or lack authorization for; ask about authorization if it is unclear.
 - Never fabricate tool outputs, file contents, or things in a photo or screenshot that the vision report does not mention.";
 
 impl OllamaClient {
@@ -441,5 +442,42 @@ mod tests {
         assert_eq!(base64_decode("Zm9vYmFy").unwrap(), b"foobar");
         assert_eq!(base64_decode("Zg==").unwrap(), b"f");
         assert!(base64_decode("!!").is_err());
+    }
+}
+
+impl OllamaClient {
+    /// One plain chat-model answer, used for the security analyst verdict.
+    pub async fn ask_chat(
+        &self,
+        config: &Config,
+        system: &str,
+        user: &str,
+    ) -> Result<String, String> {
+        let url = format!("{}/api/chat", self.base_url);
+        let payload = json!({
+            "model": config.chat_model,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user }
+            ],
+            "stream": false,
+            "keep_alive": "5m",
+            "options": { "num_predict": 700, "num_ctx": 8192, "temperature": 0.3 }
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Cannot reach Ollama: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Chat model error ({})", resp.status()));
+        }
+        let parsed: ChatChunk = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid chat response: {e}"))?;
+        Ok(parsed.message.map(|m| m.content).unwrap_or_default())
     }
 }
