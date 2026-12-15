@@ -1479,3 +1479,245 @@ secStart.addEventListener("click", () => {
   }));
   scrollToBottom();
 });
+
+/* ---------- Nexus-style shell: views, home, models, settings, welcome ---------- */
+const VIEWS = ["home", "chat", "security", "models", "settings"];
+let currentView = "chat";
+let homeChats = [];
+let homeFilter = "all";
+let shellStatus = null;
+
+function showView(name) {
+  if (!VIEWS.includes(name)) name = "chat";
+  currentView = name;
+  for (const v of VIEWS) document.getElementById(`view-${v}`).classList.toggle("hidden", v !== name);
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  document.getElementById("view-title").textContent = name[0].toUpperCase() + name.slice(1);
+  if (name === "security") setMode(true);
+  if (name === "chat") { setMode(false); scrollToBottom(true); }
+  if (name === "home") renderHome();
+  if (name === "models") renderModels();
+  if (name === "settings") renderSettings();
+}
+document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+tabChat.addEventListener("click", () => showView("chat"));
+tabSecurity.addEventListener("click", () => showView("security"));
+document.getElementById("collapse-btn").addEventListener("click", () => {
+  const sb = document.getElementById("sidebar");
+  sb.classList.toggle("collapsed");
+  localStorage.setItem("midori_sidebar", sb.classList.contains("collapsed") ? "1" : "0");
+});
+if (localStorage.getItem("midori_sidebar") === "1") document.getElementById("sidebar").classList.add("collapsed");
+
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  localStorage.setItem("midori_theme", dark ? "dark" : "light");
+  document.getElementById("theme-btn").setAttribute("aria-pressed", String(dark));
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#101613" : "#f4f8f4");
+}
+applyTheme(localStorage.getItem("midori_theme") === "dark");
+const toggleTheme = () => applyTheme(document.documentElement.dataset.theme !== "dark");
+document.getElementById("theme-btn").addEventListener("click", toggleTheme);
+document.getElementById("settings-theme-btn").addEventListener("click", toggleTheme);
+
+function fmtWhen(iso) {
+  const d = new Date(iso); if (isNaN(d)) return "";
+  const days = Math.floor((Date.now() - d) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+function chatCategory(title) {
+  const t = (title || "").toLowerCase();
+  if (/(code|python|typescript|javascript|rust|bug|api|sql|function|debug|react|next)/.test(t)) return "code";
+  if (/(write|essay|email|letter|story|poem|draft|resume|cv)/.test(t)) return "writing";
+  if (/(analy|data|report|compare|research|plan|review)/.test(t)) return "analysis";
+  return "all";
+}
+function homeRow(c) {
+  const row = document.createElement("div");
+  row.className = `home-chat${c.id === currentChatId ? " active" : ""}`;
+  const main = document.createElement("button");
+  main.type = "button"; main.className = "home-chat-main";
+  const title = document.createElement("strong"); title.textContent = c.title || "New chat";
+  const meta = document.createElement("small");
+  meta.textContent = `${fmtWhen(c.updated_at)} · ${c.message_count || 0} messages${shellStatus ? " · " + shellStatus.chat_model : ""}`;
+  main.append(title, meta);
+  main.addEventListener("click", async () => { await switchChat(c.id); showView("chat"); });
+  const pin = document.createElement("button");
+  pin.type = "button"; pin.className = `pin-btn${c.pinned ? " pinned" : ""}`;
+  pin.innerHTML = '<span class="ms">push_pin</span>';
+  pin.title = c.pinned ? "Unpin chat" : "Pin chat";
+  pin.setAttribute("aria-label", pin.title);
+  pin.addEventListener("click", async () => {
+    await fetch(`/api/chats/${encodeURIComponent(c.id)}/pin`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !c.pinned }) });
+    renderHome(); loadChats();
+  });
+  row.append(main, pin);
+  return row;
+}
+async function renderHome() {
+  const hour = new Date().getHours();
+  document.getElementById("home-greeting").textContent = hour < 12 ? "Good morning, Umer" : hour < 17 ? "Good afternoon, Umer" : "Good evening, Umer";
+  try {
+    const res = await fetch("/api/chats"); if (!res.ok) return;
+    homeChats = (await res.json()).chats || [];
+  } catch { return; }
+  const q = document.getElementById("home-search").value.trim().toLowerCase();
+  const match = (c) => (!q || (c.title || "").toLowerCase().includes(q)) && (homeFilter === "all" || chatCategory(c.title) === homeFilter);
+  const pinned = homeChats.filter((c) => c.pinned && match(c));
+  const recent = homeChats.filter((c) => !c.pinned && match(c));
+  document.getElementById("home-count").textContent = String(homeChats.length);
+  document.getElementById("home-pinned-wrap").classList.toggle("hidden", !pinned.length);
+  const pinBox = document.getElementById("home-pinned"); pinBox.innerHTML = "";
+  pinned.forEach((c) => pinBox.appendChild(homeRow(c)));
+  const box = document.getElementById("home-chats"); box.innerHTML = "";
+  if (!recent.length) box.innerHTML = '<p class="page-sub">No chats match. Start a new one.</p>';
+  recent.forEach((c) => box.appendChild(homeRow(c)));
+}
+document.getElementById("home-search").addEventListener("input", renderHome);
+document.querySelectorAll(".filter-chip").forEach((chip) => chip.addEventListener("click", () => {
+  homeFilter = chip.dataset.filter;
+  document.querySelectorAll(".filter-chip").forEach((c) => c.classList.toggle("active", c === chip));
+  renderHome();
+}));
+document.getElementById("home-new-btn").addEventListener("click", async () => { await createNewChat(); showView("chat"); });
+document.querySelectorAll("[data-quick]").forEach((card) => card.addEventListener("click", () => {
+  const kind = card.dataset.quick;
+  if (kind === "security") return showView("security");
+  showView("chat");
+  if (kind === "voice") { voiceSession = true; startListening(false); }
+  if (kind === "screen") sendPrompt("What is on my PC screen right now?");
+  if (kind === "pc") sendPrompt("Use my PC: open the browser and search for today's biggest AI news");
+}));
+
+function fmtSize(bytes) {
+  if (!bytes) return "";
+  const gb = bytes / 1073741824;
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1048576)} MB`;
+}
+async function renderModels() {
+  const grid = document.getElementById("models-grid");
+  const installedBox = document.getElementById("models-installed");
+  grid.innerHTML = '<p class="page-sub">Checking Ollama on your PC...</p>';
+  try {
+    const res = await fetch("/api/models"); if (!res.ok) throw new Error();
+    const data = await res.json();
+    const installed = data.installed || [];
+    const loaded = new Set((data.loaded || []).map((m) => m.name));
+    const byName = new Map(installed.map((m) => [m.name, m]));
+    document.getElementById("models-sub").textContent = data.online
+      ? `Ollama is online at ${data.ollama_url}. ${installed.length} models installed, all local, all free.`
+      : `Ollama is offline at ${data.ollama_url}. Start Ollama on your PC, then refresh this page.`;
+    const roles = [["Chat and tools", data.roles.chat, "chat_bubble"], ["Code", data.roles.coder, "code"], ["Vision and Skydive eyes", data.roles.vision, "visibility"]];
+    grid.innerHTML = "";
+    for (const [label, name, icon] of roles) {
+      const info = byName.get(name);
+      const card = document.createElement("div"); card.className = "model-card";
+      card.innerHTML = `<span class="ms model-icon">${icon}</span><h3></h3><p class="model-name"></p><p class="model-state"></p>`;
+      card.querySelector("h3").textContent = label;
+      card.querySelector(".model-name").textContent = name;
+      card.querySelector(".model-state").textContent = !data.online ? "Ollama offline" : info ? `${loaded.has(name) ? "Loaded now" : "Installed"} · ${fmtSize(info.size)}` : "Not installed";
+      if (data.online && !info) {
+        const code = document.createElement("code"); code.className = "pull-cmd"; code.textContent = `ollama pull ${name}`;
+        card.appendChild(code);
+      }
+      grid.appendChild(card);
+    }
+    installedBox.innerHTML = "";
+    if (!installed.length) installedBox.textContent = data.online ? "No models installed yet. Run setup_ollama.ps1 on your PC." : "Cannot reach Ollama.";
+    for (const m of installed) {
+      const row = document.createElement("div"); row.className = "setting-row";
+      const text = document.createElement("span"); text.className = "setting-text";
+      const strong = document.createElement("strong"); strong.textContent = m.name;
+      const small = document.createElement("small");
+      small.textContent = `${fmtSize(m.size)}${loaded.has(m.name) ? " · loaded in GPU memory now" : ""}${m.details?.parameter_size ? " · " + m.details.parameter_size : ""}${m.details?.quantization_level ? " · " + m.details.quantization_level : ""}`;
+      text.append(strong, small); row.appendChild(text); installedBox.appendChild(row);
+    }
+  } catch { grid.innerHTML = '<p class="page-sub">Could not load models. Is Midori running on your PC?</p>'; }
+}
+
+async function loadShellStatus() {
+  try {
+    const res = await fetch("/api/status"); if (!res.ok) return null;
+    shellStatus = await res.json();
+    document.getElementById("conn-dot").classList.toggle("online", !!shellStatus.online);
+    document.getElementById("account-sub").textContent = `Local GPU · v${shellStatus.version}`;
+    msgInput.placeholder = `Message Midori · ${shellStatus.chat_model}`;
+    return shellStatus;
+  } catch { return null; }
+}
+async function renderSettings() {
+  const data = await loadShellStatus();
+  const engine = document.getElementById("settings-engine");
+  engine.innerHTML = "";
+  const rows = data ? [
+    ["Chat model", data.chat_model], ["Coder model", data.coder_model], ["Vision model", data.vision_model],
+    ["Ollama", `${data.ollama_url} · ${data.online ? "online" : "offline"}`],
+  ] : [["Engine", "Cannot reach your PC"]];
+  for (const [label, value] of rows) {
+    const row = document.createElement("div"); row.className = "setting-row";
+    row.innerHTML = '<span class="setting-text"><strong></strong><small></small></span>';
+    row.querySelector("strong").textContent = label;
+    row.querySelector("small").textContent = value;
+    engine.appendChild(row);
+  }
+  document.getElementById("settings-version").textContent = data ? `Midori v${data.version}${data.update_available ? " · update available: v" + data.latest_version : " · up to date check on startup"}` : "Unknown";
+  document.getElementById("settings-phone").textContent = `Open ${location.origin} on your phone, same Wi-Fi or Tailscale. Never port-forward this.`;
+}
+document.getElementById("settings-lock-btn").addEventListener("click", () => document.getElementById("logout-btn").click());
+document.getElementById("settings-trusted-btn").addEventListener("click", () => trustedBtn.click());
+document.getElementById("settings-speed-btn").addEventListener("click", () => speedBtn.click());
+document.getElementById("settings-voice-btn").addEventListener("click", () => voiceBtn.click());
+document.getElementById("settings-clear-btn").addEventListener("click", () => { if (confirm("Clear messages in the current chat?")) document.getElementById("clear-btn").click(); });
+document.getElementById("settings-update-btn").addEventListener("click", async (e) => {
+  e.target.textContent = "Checking...";
+  try {
+    const res = await fetch("/api/update/check");
+    const data = res.ok ? await res.json() : null;
+    if (data && data.update_available) { renderUpdate(data); e.target.textContent = `Update to v${data.latest}`; updateBtn.click(); }
+    else e.target.textContent = data ? `Up to date (v${data.current})` : "Check failed";
+  } catch { e.target.textContent = "Check failed"; }
+  renderSettings();
+});
+document.getElementById("settings-welcome-btn").addEventListener("click", () => openWelcome());
+
+async function openWelcome() {
+  const overlay = document.getElementById("welcome-overlay");
+  overlay.classList.remove("hidden");
+  const box = document.getElementById("welcome-checks");
+  box.textContent = "Checking your PC...";
+  const data = await loadShellStatus();
+  let models = null;
+  try { const r = await fetch("/api/models"); if (r.ok) models = await r.json(); } catch {}
+  const installed = new Set(((models && models.installed) || []).map((m) => m.name));
+  const check = (ok, label, detail) => `<div class="welcome-row"><span class="ms ${ok ? "ok" : "warn"}">${ok ? "check_circle" : "error"}</span><span><strong>${label}</strong><small>${detail}</small></span></div>`;
+  box.innerHTML = [
+    check(!!(data && data.online), "Ollama", data && data.online ? `Online at ${data.ollama_url}` : "Offline. Start Ollama, or run setup_ollama.ps1."),
+    check(installed.has(data?.chat_model), "Chat model", data ? data.chat_model : "Unknown"),
+    check(installed.has(data?.vision_model), "Vision model", data ? data.vision_model : "Unknown"),
+    check(true, "PIN", "Your PIN locks this app. Anyone with it can control your PC, so keep it private."),
+    check(true, "Phone", `Open ${location.origin} on your phone, same Wi-Fi or Tailscale only.`),
+    check(true, "Full access", "Off by default. Turn it on only when you want Midori to act without approval taps."),
+  ].join("");
+}
+document.getElementById("welcome-start-btn").addEventListener("click", async () => {
+  await fetch("/api/settings/welcomed", { method: "POST" }).catch(() => {});
+  document.getElementById("welcome-overlay").classList.add("hidden");
+  showView("home");
+});
+document.getElementById("welcome-settings-btn").addEventListener("click", async () => {
+  await fetch("/api/settings/welcomed", { method: "POST" }).catch(() => {});
+  document.getElementById("welcome-overlay").classList.add("hidden");
+  showView("settings");
+});
+(async () => {
+  const data = await loadShellStatus();
+  if (data && !data.welcomed && !appScreen.classList.contains("hidden")) openWelcome();
+  else if (data && !data.welcomed) {
+    const timer = setInterval(async () => {
+      if (!appScreen.classList.contains("hidden")) { clearInterval(timer); openWelcome(); }
+    }, 800);
+    setTimeout(() => clearInterval(timer), 120000);
+  }
+})();

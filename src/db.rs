@@ -15,6 +15,8 @@ pub struct ChatRecord {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    pub pinned: bool,
+    pub message_count: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -221,6 +223,15 @@ impl Database {
             )?;
         }
 
+        let has_pinned: bool = conn
+            .prepare("PRAGMA table_info(chats)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|col| col == "pinned");
+        if !has_pinned {
+            conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+
         // Ensure at least one default chat exists.
         let chat_count: i64 = conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
         if chat_count == 0 {
@@ -256,7 +267,7 @@ impl Database {
     pub fn list_chats(&self) -> Result<Vec<ChatRecord>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, title, created_at, updated_at FROM chats ORDER BY updated_at DESC",
+            "SELECT c.id, c.title, c.created_at, c.updated_at, COALESCE(c.pinned,0), (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) FROM chats c ORDER BY COALESCE(c.pinned,0) DESC, c.updated_at DESC",
         )?;
         let rows = stmt
             .query_map([], |row| {
@@ -265,6 +276,8 @@ impl Database {
                     title: row.get(1)?,
                     created_at: row.get(2)?,
                     updated_at: row.get(3)?,
+                    pinned: row.get::<_, i64>(4)? != 0,
+                    message_count: row.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -288,7 +301,18 @@ impl Database {
             title: clean.to_string(),
             created_at: now.clone(),
             updated_at: now,
+            pinned: false,
+            message_count: 0,
         })
+    }
+
+    pub fn set_chat_pinned(&self, id: &str, pinned: bool) -> Result<bool, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE chats SET pinned = ?1 WHERE id = ?2",
+            params![if pinned { 1 } else { 0 }, id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn rename_chat(&self, id: &str, title: &str) -> Result<(), rusqlite::Error> {

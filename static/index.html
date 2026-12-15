@@ -1,18 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0d0d0d" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f8f4" />
   <meta name="description" content="Midori, your local AI assistant running on your own GPU." />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%230b100e'/%3E%3Cpath d='M12 20c-4-1.4-6.2-4.4-6.2-8.4C5.8 7.4 8.6 4.6 12 3.8c3.4.8 6.2 3.6 6.2 7.8 0 4-2.2 7-6.2 8.4Z' fill='%2334d399' fill-opacity='.3' stroke='%2334d399' stroke-width='1.4'/%3E%3Cpath d='M12 20V8' stroke='%2334d399' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%23e7f4ec'/%3E%3Cpath d='M12 20c-4-1.4-6.2-4.4-6.2-8.4C5.8 7.4 8.6 4.6 12 3.8c3.4.8 6.2 3.6 6.2 7.8 0 4-2.2 7-6.2 8.4Z' fill='%231e7a4f' fill-opacity='.3' stroke='%231e7a4f' stroke-width='1.4'/%3E%3C/svg%3E" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&family=Roboto:wght@400;500;700&display=swap" />
   <link rel="stylesheet" href="/style.css" />
   <title>Midori</title>
 </head>
 <body>
-  <div id="login-screen" class="screen hidden">
+<div id="login-screen" class="screen hidden">
     <div class="login-card">
       <div class="avatar large" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -25,54 +27,115 @@
       </form>
       <p id="login-error" class="error-text"></p>
     </div>
-  </div>
 
   <div id="app-screen" class="screen hidden">
-    <header class="topbar">
-      <div class="brand">
-        <span class="avatar" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <span class="brand-text">
-          <span class="brand-name">Midori</span>
-          <span id="status-pill" class="status-text">Checking your PC...</span>
-        </span>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar" aria-label="Midori navigation">
+        <div class="side-brand"><span class="avatar"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="side-brand-text">Midori</span>
+          <button id="collapse-btn" class="icon-btn small" type="button" aria-label="Collapse sidebar" title="Collapse"><span class="ms">chevron_left</span></button></div>
+        <p class="side-label">Navigate</p>
+        <nav class="side-nav">
+          <button class="nav-item" data-view="home" type="button"><span class="ms">home</span><span class="nav-text">Home</span></button>
+          <button class="nav-item active" data-view="chat" type="button"><span class="ms">chat_bubble</span><span class="nav-text">Chat</span></button>
+          <button class="nav-item" data-view="security" type="button"><span class="ms">shield</span><span class="nav-text">Security</span></button>
+          <button class="nav-item" data-view="models" type="button"><span class="ms">memory</span><span class="nav-text">Models</span></button>
+          <button class="nav-item" data-view="settings" type="button"><span class="ms">settings</span><span class="nav-text">Settings</span></button>
+        </nav>
+        <div class="side-account">
+          <span class="account-avatar">U</span>
+          <span class="account-text"><strong>Umer</strong><small id="account-sub">Local GPU</small></span>
+          <span id="conn-dot" class="conn-dot" title="Connection status"></span>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="brand">
+            <span class="avatar"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <span class="brand-text"><span class="brand-name" id="view-title">Chat</span>
+            <span id="status-pill" class="status-text">Checking your PC...</span></span>
+          </div>
+          <div class="topbar-right">
+            <button id="theme-btn" class="icon-btn" type="button" title="Toggle dark theme" aria-pressed="false"><span class="ms">dark_mode</span></button>
+            <button id="chats-btn" class="icon-btn" title="Saved chats" aria-expanded="false">Chats</button>
+            <button id="new-chat-btn" class="icon-btn" title="New chat">+ New</button>
+            <button id="voice-btn" class="icon-btn" title="Toggle spoken replies" aria-pressed="true">Voice on</button>
+            <button id="clear-btn" class="icon-btn" title="Clear chat">Clear</button>
+            <button id="logout-btn" class="icon-btn" title="Lock">Lock</button>
+          </div>
+        </header>
+
+        <section id="chats-panel" class="chats-panel hidden" aria-label="Saved chats"></section>
+
+        <nav class="mode-tabs" aria-label="Midori modes">
+          <button id="tab-chat" class="mode-tab active" aria-pressed="true"><span class="tab-dot"></span>CHAT</button>
+          <button id="tab-security" class="mode-tab red" aria-pressed="false"><span class="tab-dot"></span>SECURITY</button>
+          <span class="mode-meta" id="mode-meta">LOCAL GPU · NO CLOUD</span>
+          <button id="trusted-btn" class="mode-tab trusted" aria-pressed="false" title="Trusted full-access mode"><span class="tab-dot"></span>FULL ACCESS OFF</button>
+          <button id="speed-btn" class="mode-tab speed" aria-pressed="false" title="Skydive speed mode"><span class="tab-dot"></span>SPEED DEFAULT</button>
+          <button id="sessions-btn" class="mode-tab sessions" aria-expanded="false" title="Skydive session replay"><span class="tab-dot"></span>SESSIONS</button>
+          <button id="update-btn" class="mode-tab update hidden" title="A newer Midori release is ready"><span class="tab-dot"></span>UPDATE</button>
+        </nav>
+
+        <section id="steer-bar" class="steer-bar hidden" aria-label="Steer the Skydive session">
+          <span class="steer-live">SKYDIVE LIVE</span>
+          <input id="steer-input" type="text" placeholder="Steer Midori mid-task..." autocomplete="off" />
+          <button id="steer-btn" type="button">Steer</button>
+          <button id="steer-stop-btn" type="button">Stop session</button>
+        </section>
+        <section id="sessions-panel" class="sessions-panel hidden" aria-label="Skydive session replay"></section>
+        <div id="trusted-banner" class="trusted-banner hidden" role="alert">Trusted full access is ON. Commands, files, apps, mouse and keyboard run without an approval tap. Every action is logged. Tap FULL ACCESS to turn it off.</div>
+
+        <section id="view-home" class="view hidden" aria-label="Home">
+          <h1 id="home-greeting" class="page-title">Home</h1>
+          <p class="page-sub">Search conversations or start something new. Everything stays on your PC.</p>
+          <div class="search-row"><span class="ms">search</span><input id="home-search" type="search" placeholder="Search conversations" aria-label="Search conversations" /></div>
+          <div class="filter-row" role="group" aria-label="Filter chats">
+            <button class="filter-chip active" data-filter="all" type="button">All chats</button>
+            <button class="filter-chip" data-filter="code" type="button">Code</button>
+            <button class="filter-chip" data-filter="writing" type="button">Writing</button>
+            <button class="filter-chip" data-filter="analysis" type="button">Analysis</button>
+            <button id="home-new-btn" class="btn-primary small" type="button">New chat</button>
+          </div>
+          <div class="quick-grid">
+            <button class="quick-card" data-quick="pc" type="button"><span class="ms">desktop_windows</span><strong>Use my PC</strong><small>Skydive session with steering</small></button>
+            <button class="quick-card" data-quick="screen" type="button"><span class="ms">visibility</span><strong>Look at screen</strong><small>Vision on your desktop</small></button>
+            <button class="quick-card" data-quick="security" type="button"><span class="ms">shield</span><strong>Security scan</strong><small>16 agent operation</small></button>
+            <button class="quick-card" data-quick="voice" type="button"><span class="ms">mic</span><strong>Voice talk</strong><small>Hands-free conversation</small></button>
+          </div>
+          <div id="home-pinned-wrap" class="hidden"><h2 class="section-title">Pinned threads</h2><div id="home-pinned" class="chat-list"></div></div>
+          <h2 class="section-title">Recent chats <span id="home-count" class="count-badge"></span></h2>
+          <div id="home-chats" class="chat-list"></div>
+        </section>
+
+        <section id="view-chat" class="view chat-view" aria-label="Chat">
+          <main id="chat-log" class="chat-log" aria-live="polite"><div id="chat-column" class="chat-column"></div></main>
+          <div class="composer-wrap">
+      <div id="photo-preview" class="photo-preview hidden">
+        <img id="photo-preview-img" alt="Photo to send" />
+        <span>Photo ready. Ask about it, or just send.</span>
+        <button type="button" id="photo-remove" aria-label="Remove photo">✕</button>
       </div>
-      <div class="topbar-right">
-        <button id="chats-btn" class="icon-btn" title="Saved chats" aria-expanded="false">Chats</button>
-        <button id="new-chat-btn" class="icon-btn" title="New chat">+ New</button>
-        <button id="voice-btn" class="icon-btn" title="Toggle spoken replies" aria-pressed="true">Voice on</button>
-        <button id="clear-btn" class="icon-btn" title="Clear chat">Clear</button>
-        <button id="logout-btn" class="icon-btn" title="Lock">Lock</button>
-      </div>
-    </header>
-
-    <section id="chats-panel" class="chats-panel hidden" aria-label="Saved chats"></section>
-
-    <nav class="mode-tabs" aria-label="Midori modes">
-      <button id="tab-chat" class="mode-tab active" aria-pressed="true"><span class="tab-dot"></span>CHAT</button>
-      <button id="tab-security" class="mode-tab red" aria-pressed="false"><span class="tab-dot"></span>SECURITY</button>
-      <span class="mode-meta" id="mode-meta">LOCAL GPU · NO CLOUD</span>
-      <button id="trusted-btn" class="mode-tab trusted" aria-pressed="false" title="Trusted full-access mode: risky PC actions run without an approval tap"><span class="tab-dot"></span>FULL ACCESS OFF</button>
-      <button id="speed-btn" class="mode-tab speed" aria-pressed="false" title="Skydive speed mode: Default looks carefully, Fastest moves quicker"><span class="tab-dot"></span>SPEED DEFAULT</button>
-      <button id="sessions-btn" class="mode-tab sessions" aria-expanded="false" title="Skydive session replay"><span class="tab-dot"></span>SESSIONS</button>
-      <button id="update-btn" class="mode-tab update hidden" title="A newer Midori release is ready"><span class="tab-dot"></span>UPDATE</button>
-    </nav>
-
-    <section id="steer-bar" class="steer-bar hidden" aria-label="Steer the Skydive session">
-      <span class="steer-live">SKYDIVE LIVE</span>
-      <input id="steer-input" type="text" placeholder="Steer Midori mid-task..." autocomplete="off" />
-      <button id="steer-btn" type="button">Steer</button>
-      <button id="steer-stop-btn" type="button">Stop session</button>
-    </section>
-
-    <section id="sessions-panel" class="sessions-panel hidden" aria-label="Skydive session replay"></section>
-
-    <div id="trusted-banner" class="trusted-banner hidden" role="alert">
-      Trusted full access is ON. Commands, files, apps, mouse and keyboard run without an approval tap. Every action is logged. Tap FULL ACCESS to turn it off.
+      <form id="chat-form" class="composer">
+        <button type="button" id="photo-btn" class="btn-photo" aria-label="Send a photo" title="Send a photo">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="m5 17 5-4 3.5 3L17 13l2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <input type="file" id="photo-input" accept="image/*" class="hidden" />
+        <textarea id="msg-input" rows="1" placeholder="Message Midori..." aria-label="Message Midori"></textarea>
+        <button type="button" id="mic-btn" class="btn-mic" aria-label="Talk to Midori" aria-pressed="false" title="Talk to Midori">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" id="stop-btn" class="btn-stop hidden" aria-label="Stop" title="Stop generating">■</button>
+        <button type="submit" id="send-btn" class="btn-send" aria-label="Send" disabled>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </form>
+      <p id="composer-hint" class="composer-hint">Tap the mic and talk, or type. Enter to send · Runs locally on your PC</p>
     </div>
+        </section>
 
-    <section id="security-panel" class="security-panel hidden" aria-label="Security operation">
+        <section id="view-security" class="view hidden" aria-label="Security">
+          <section id="security-panel" class="security-panel hidden" aria-label="Security operation">
       <div class="sec-head">
         <span class="sec-title">OPERATION</span>
         <span class="sec-badge">AUTHORIZED ONLY</span>
@@ -122,32 +185,65 @@
       <div class="sec-subhead">OPERATION HISTORY</div>
       <div id="sec-history" class="sec-history">No operations loaded yet.</div>
     </section>
+        </section>
 
-    <main id="chat-log" class="chat-log" aria-live="polite">
-      <div id="chat-column" class="chat-column"></div>
-    </main>
+        <section id="view-models" class="view hidden" aria-label="Models">
+          <h1 class="page-title">Models</h1>
+          <p class="page-sub" id="models-sub">Your local Ollama models. No tiers, no tokens, no cloud bill.</p>
+          <div id="models-grid" class="models-grid"></div>
+          <h2 class="section-title">Installed in Ollama</h2>
+          <div id="models-installed" class="settings-card">Loading...</div>
+          <p class="page-sub">One model loads at a time on your GPU, so switching between chat and vision takes a few seconds. Missing a model? Run the pull command shown on its card, or rerun setup_ollama.ps1.</p>
+        </section>
 
-    <div class="composer-wrap">
-      <div id="photo-preview" class="photo-preview hidden">
-        <img id="photo-preview-img" alt="Photo to send" />
-        <span>Photo ready. Ask about it, or just send.</span>
-        <button type="button" id="photo-remove" aria-label="Remove photo">✕</button>
+        <section id="view-settings" class="view hidden" aria-label="Settings">
+          <h1 class="page-title">Settings</h1>
+          <div class="settings-card">
+            <div class="setting-row"><span class="account-avatar">U</span><span class="setting-text"><strong>Umer</strong><small>Local account on this PC. PIN protected.</small></span>
+            <button id="settings-lock-btn" class="btn-soft" type="button">Lock</button></div>
+          </div>
+          <h2 class="section-title">Model and engine</h2>
+          <div class="settings-card" id="settings-engine"></div>
+          <h2 class="section-title">Control</h2>
+          <div class="settings-card">
+            <div class="setting-row"><span class="setting-text"><strong>Trusted full access</strong><small>Risky PC actions run without an approval tap. Still logged.</small></span><button id="settings-trusted-btn" class="btn-soft" type="button">Toggle</button></div>
+            <div class="setting-row"><span class="setting-text"><strong>Skydive speed</strong><small>Default looks carefully. Fastest moves quicker.</small></span><button id="settings-speed-btn" class="btn-soft" type="button">Toggle</button></div>
+            <div class="setting-row"><span class="setting-text"><strong>Spoken replies</strong><small>Midori reads answers aloud in this browser.</small></span><button id="settings-voice-btn" class="btn-soft" type="button">Toggle</button></div>
+            <div class="setting-row"><span class="setting-text"><strong>Dark theme</strong><small>Saved on this device.</small></span><button id="settings-theme-btn" class="btn-soft" type="button">Toggle</button></div>
+          </div>
+          <h2 class="section-title">App</h2>
+          <div class="settings-card">
+            <div class="setting-row"><span class="setting-text"><strong>Version</strong><small id="settings-version">Checking...</small></span><button id="settings-update-btn" class="btn-soft" type="button">Check updates</button></div>
+            <div class="setting-row"><span class="setting-text"><strong>Welcome guide</strong><small>Setup checks and phone connection.</small></span><button id="settings-welcome-btn" class="btn-soft" type="button">Open</button></div>
+            <div class="setting-row"><span class="setting-text"><strong>Phone access</strong><small id="settings-phone">Open this address on your phone, same Wi-Fi or Tailscale.</small></span></div>
+          </div>
+          <h2 class="section-title danger">Danger zone</h2>
+          <div class="settings-card">
+            <div class="setting-row"><span class="setting-text"><strong>Clear current chat</strong><small>Deletes messages in the open chat only.</small></span><button id="settings-clear-btn" class="btn-danger" type="button">Clear</button></div>
+          </div>
+        </section>
       </div>
-      <form id="chat-form" class="composer">
-        <button type="button" id="photo-btn" class="btn-photo" aria-label="Send a photo" title="Send a photo">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="m5 17 5-4 3.5 3L17 13l2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <input type="file" id="photo-input" accept="image/*" class="hidden" />
-        <textarea id="msg-input" rows="1" placeholder="Message Midori..." aria-label="Message Midori"></textarea>
-        <button type="button" id="mic-btn" class="btn-mic" aria-label="Talk to Midori" aria-pressed="false" title="Talk to Midori">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-        <button type="button" id="stop-btn" class="btn-stop hidden" aria-label="Stop" title="Stop generating">■</button>
-        <button type="submit" id="send-btn" class="btn-send" aria-label="Send" disabled>
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m0 0-6 6m6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </form>
-      <p id="composer-hint" class="composer-hint">Tap the mic and talk, or type. Enter to send · Runs locally on your PC</p>
+    </div>
+
+    <nav class="bottom-nav" aria-label="Midori">
+      <button class="nav-item" data-view="home" type="button"><span class="ms">home</span><span class="nav-text">Home</span></button>
+      <button class="nav-item active" data-view="chat" type="button"><span class="ms">chat_bubble</span><span class="nav-text">Chat</span></button>
+      <button class="nav-item" data-view="security" type="button"><span class="ms">shield</span><span class="nav-text">Security</span></button>
+      <button class="nav-item" data-view="models" type="button"><span class="ms">memory</span><span class="nav-text">Models</span></button>
+      <button class="nav-item" data-view="settings" type="button"><span class="ms">settings</span><span class="nav-text">Settings</span></button>
+    </nav>
+
+    <div id="welcome-overlay" class="welcome-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+      <div class="welcome-card">
+        <span class="avatar large"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <h1 id="welcome-title">Welcome to Midori</h1>
+        <p>Your local AI on your own GPU. Quick setup check before we start.</p>
+        <div id="welcome-checks" class="welcome-checks">Checking your PC...</div>
+        <div class="welcome-actions">
+          <button id="welcome-settings-btn" class="btn-soft" type="button">View settings</button>
+          <button id="welcome-start-btn" class="btn-primary" type="button">Get started</button>
+        </div>
+      </div>
     </div>
   </div>
 

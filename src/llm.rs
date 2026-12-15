@@ -88,6 +88,20 @@ impl OllamaClient {
         }
     }
 
+    pub async fn models_info(&self) -> Value {
+        let tags_url = format!("{}/api/tags", self.base_url);
+        let ps_url = format!("{}/api/ps", self.base_url);
+        let tags = match self.http.get(&tags_url).timeout(Duration::from_secs(3)).send().await {
+            Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or_default(),
+            _ => Value::Null,
+        };
+        let ps = match self.http.get(&ps_url).timeout(Duration::from_secs(3)).send().await {
+            Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or_default(),
+            _ => Value::Null,
+        };
+        serde_json::json!({ "online": !tags.is_null(), "tags": tags, "ps": ps })
+    }
+
     pub async fn health(&self) -> OllamaHealth {
         let url = format!("{}/api/tags", self.base_url);
         match self.http.get(&url).timeout(Duration::from_secs(3)).send().await {

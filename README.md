@@ -191,8 +191,8 @@ Inno Setup installer, zip, and checksums, published to GitHub Releases.
 
 ```powershell
 # bump version in Cargo.toml first, then:
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 Watch the **Release** workflow in the Actions tab. When it finishes, the
@@ -225,7 +225,18 @@ installed Midori will offer the update. CI also runs `cargo check`,
 
 ## Chat UI
 
-The phone web app is a Muse style chat: your messages sit in bubbles on the
+The app shell follows the design Umer supplied: a sidebar on desktop and a
+bottom nav on the phone with **Home** (greeting, conversation search, filter
+chips, quick actions, pinned threads, recent chats with real message counts),
+**Chat**, **Security**, **Models** (your real Ollama models, sizes, loaded
+state, and pull commands for missing ones; no tiers or token allowances), and
+**Settings** (engine, full access, Skydive speed, voice, theme, updates,
+welcome guide). Light theme is the default with a persisted dark toggle. A
+first-run welcome guide checks Ollama and your models live, then stays out of
+the way. Every control is wired to the real backend; there are no decorative
+toggles.
+
+The chat itself is a Muse style chat: your messages sit in bubbles on the
 right, Midori answers in plain text with her leaf avatar, and while she works
 you see a live thinking card with an elapsed timer, the steps she is taking
 (thinking, looking, running a tool, asking the coder), her streamed thinking
@@ -305,7 +316,7 @@ shows. Everything stays local: photos are never uploaded anywhere.
 
 ## Security mode, Decepticon style
 
-The main UI is an operator console inspired by
+The Security view is an operator console inside the shell, inspired by
 [Decepticon](https://github.com/BitterSecurity/Decepticon): grid backdrop,
 monospace labels, CHAT and SECURITY mode tabs. Flip to **SECURITY** for a
 16-agent operation console with a red team / blue team toggle, a live agent
@@ -621,6 +632,7 @@ Midori/
 - [x] Installer: Inno Setup per-user install, one-line install.ps1, release zip
 - [x] Auto-update: GitHub Releases check, SHA256 verification, staged restart swap, .env and data preserved
 - [x] CI: Windows cargo check and test plus JS check on every push and PR
+- [x] New shell UI: Home, Chat, Security, Models, Settings, welcome guide, light and dark themes, pinned chats
 
 ---
 

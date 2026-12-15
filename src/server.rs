@@ -133,6 +133,8 @@ struct StatusResp {
     chat_model: String,
     coder_model: String,
     vision_model: String,
+    ollama_url: String,
+    welcomed: bool,
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -163,6 +165,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/chats", get(list_chats).post(create_chat))
         .route("/api/chats/{id}/rename", post(rename_chat))
         .route("/api/chats/{id}/delete", post(delete_chat))
+        .route("/api/chats/{id}/pin", post(pin_chat))
+        .route("/api/models", get(list_models))
+        .route("/api/settings/welcomed", post(set_welcomed))
         .route("/api/memories", get(list_memories))
         .route("/api/memories/{id}/delete", post(delete_memory))
         .route("/api/reminders", get(list_reminders_api))
@@ -273,6 +278,8 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
         chat_model: state.config.chat_model.clone(),
         coder_model: state.config.coder_model.clone(),
         vision_model: state.config.vision_model.clone(),
+        ollama_url: state.config.ollama_url.clone(),
+        welcomed: matches!(state.db.get_setting("welcomed"), Ok(Some(ref v)) if v == "1"),
     })
     .into_response()
 }
@@ -443,6 +450,45 @@ async fn list_skydive_steps(
     }
     match state.db.list_skydive_steps(&id) {
         Ok(steps) => Json(json!({ "steps": steps })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+
+#[derive(Deserialize)]
+struct PinChatReq { pinned: bool }
+
+async fn pin_chat(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(id): AxumPath<String>, Json(req): Json<PinChatReq>) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.set_chat_pinned(&id, req.pinned) {
+        Ok(true) => Json(json!({ "ok": true, "pinned": req.pinned })).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Chat not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn list_models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    let info = state.ollama.models_info().await;
+    Json(json!({
+        "online": info.get("online").cloned().unwrap_or(json!(false)),
+        "ollama_url": state.config.ollama_url,
+        "roles": { "chat": state.config.chat_model, "coder": state.config.coder_model, "vision": state.config.vision_model },
+        "installed": info.pointer("/tags/models").cloned().unwrap_or(json!([])),
+        "loaded": info.pointer("/ps/models").cloned().unwrap_or(json!([])),
+    })).into_response()
+}
+
+async fn set_welcomed(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_authorized(&headers, &state.config.secret) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response();
+    }
+    match state.db.set_setting("welcomed", "1") {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
