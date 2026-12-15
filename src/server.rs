@@ -1,7 +1,7 @@
 use crate::auth::{is_authorized, sign_session, COOKIE_NAME};
 use crate::config::Config;
 use crate::db::Database;
-use crate::llm::{OllamaClient, OllamaMessage, MIDORI_SYSTEM_PROMPT};
+use crate::llm::{OllamaClient, OllamaMessage, StreamEvent, MIDORI_SYSTEM_PROMPT};
 use crate::tools::{execute_tool, risk_level, summarize_action, RiskLevel};
 use axum::{
     extract::{
@@ -185,6 +185,20 @@ async fn send_json(sender: &mut futures_util::stream::SplitSink<WebSocket, Messa
     let _ = sender.send(Message::Text(val.to_string().into())).await;
 }
 
+async fn send_stream_event(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    event: StreamEvent,
+) {
+    match event {
+        StreamEvent::ThinkDelta(text) => {
+            send_json(sender, json!({ "type": "thinking_delta", "text": text })).await;
+        }
+        StreamEvent::ContentDelta(text) => {
+            send_json(sender, json!({ "type": "content_delta", "text": text })).await;
+        }
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -240,15 +254,38 @@ async fn run_chat_turn(
     for _round in 0..5 {
         send_json(
             sender,
-            json!({ "type": "status", "text": format!("Thinking with {}...", active_model) }),
+            json!({ "type": "status", "stage": "thinking", "text": format!("Thinking with {active_model}") }),
         )
         .await;
 
-        let reply = match state
-            .ollama
-            .chat_with_tools(&state.config.chat_model, &llm_messages)
-            .await
-        {
+        // Stream the model's thinking and answer tokens to the phone as they
+        // are generated, so the UI can show a live "thinking" state instead
+        // of a blank wait.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+        let ollama = state.ollama.clone();
+        let model = state.config.chat_model.clone();
+        let messages = llm_messages.clone();
+        let mut task =
+            tokio::spawn(async move { ollama.chat_stream_with_tools(&model, &messages, tx).await });
+
+        let reply_result = loop {
+            tokio::select! {
+                Some(event) = rx.recv() => {
+                    send_stream_event(sender, event).await;
+                }
+                joined = &mut task => {
+                    while let Ok(event) = rx.try_recv() {
+                        send_stream_event(sender, event).await;
+                    }
+                    break match joined {
+                        Ok(result) => result,
+                        Err(e) => Err(format!("Chat task failed: {e}")),
+                    };
+                }
+            }
+        };
+
+        let reply = match reply_result {
             Ok(m) => m,
             Err(e) => {
                 send_json(sender, json!({ "type": "error", "text": e })).await;
@@ -316,7 +353,7 @@ async fn run_chat_turn(
                     .to_string();
                 send_json(
                     sender,
-                    json!({ "type": "status", "text": format!("Delegating to {}...", state.config.coder_model) }),
+                    json!({ "type": "status", "stage": "coder", "text": format!("Asking {} to write the code", state.config.coder_model) }),
                 )
                 .await;
                 match state.ollama.ask_coder(&state.config, &task).await {
@@ -326,7 +363,7 @@ async fn run_chat_turn(
             } else {
                 send_json(
                     sender,
-                    json!({ "type": "status", "text": format!("Running {name}...") }),
+                    json!({ "type": "status", "stage": "tool", "text": format!("Running {name}") }),
                 )
                 .await;
                 let screenshots_dir = state.config.screenshots_dir.clone();

@@ -16,3 +16,13 @@ Models are stored on `G:\OllamaModels` (`OLLAMA_MODELS=G:\OllamaModels`, `OLLAMA
    cargo run --release
    ```
 4. Open `http://<YOUR-PC-IP>:8420` on your phone (or `http://localhost:8420` on PC) and tap **Add to Home Screen**.
+
+## Chat UI
+
+The phone web app is a Muse style chat: your messages sit in bubbles on the
+right, Midori answers in plain text with her leaf avatar, and while she works
+you see a live thinking card with an elapsed timer, the steps she is taking
+(thinking, running a tool, asking the coder model), her streamed thinking
+text, and then the answer streaming in token by token. Tap the thinking card
+header to expand or collapse it. Answers render markdown, code blocks and
+screenshots, with a Copy button under each reply.

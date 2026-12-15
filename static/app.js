@@ -5,19 +5,27 @@ const pinInput = document.getElementById("pin-input");
 const loginError = document.getElementById("login-error");
 const statusPill = document.getElementById("status-pill");
 const chatLog = document.getElementById("chat-log");
-const typingBar = document.getElementById("typing-bar");
+const chatColumn = document.getElementById("chat-column");
 const chatForm = document.getElementById("chat-form");
 const msgInput = document.getElementById("msg-input");
+const sendBtn = document.getElementById("send-btn");
 
 let ws = null;
+let loggingOut = false;
+let live = null; // the assistant turn currently thinking / streaming
+
+const LEAF_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21c-4.5-1.6-7-5-7-9.5C5 7 8 3.8 12 3c4 .8 7 4 7 8.5 0 4.5-2.5 7.9-7 9.5Z" fill="currentColor" opacity=".28"/><path d="M12 21V8m0 0c-1.8.2-3.2-.7-4-2.4C9.8 5.4 11.4 6.2 12 8Zm0 0c1.8.2 3.2-.7 4-2.4C14.2 5.4 12.6 6.2 12 8Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 async function init() {
-  const res = await fetch("/api/auth/check");
-  if (res.ok) {
-    showApp();
-  } else {
+  try {
+    const res = await fetch("/api/auth/check");
+    if (res.ok) showApp();
+    else {
+      loginScreen.classList.remove("hidden");
+      appScreen.classList.add("hidden");
+    }
+  } catch {
     loginScreen.classList.remove("hidden");
-    appScreen.classList.add("hidden");
   }
 }
 
@@ -38,6 +46,7 @@ loginForm.addEventListener("submit", async (e) => {
 });
 
 document.getElementById("logout-btn").addEventListener("click", async () => {
+  loggingOut = true;
   await fetch("/api/logout", { method: "POST" });
   if (ws) ws.close();
   location.reload();
@@ -45,7 +54,9 @@ document.getElementById("logout-btn").addEventListener("click", async () => {
 
 document.getElementById("clear-btn").addEventListener("click", async () => {
   await fetch("/api/clear", { method: "POST" });
-  chatLog.innerHTML = "";
+  endLive("Cleared");
+  chatColumn.innerHTML = "";
+  showEmptyState();
 });
 
 async function showApp() {
@@ -53,6 +64,7 @@ async function showApp() {
   appScreen.classList.remove("hidden");
   await Promise.all([refreshStatus(), loadHistory()]);
   connectWs();
+  msgInput.focus();
 }
 
 async function refreshStatus() {
@@ -60,137 +72,418 @@ async function refreshStatus() {
     const res = await fetch("/api/status");
     if (!res.ok) return;
     const data = await res.json();
-    if (data.online) {
-      statusPill.textContent = `GPU Ready (${data.models.length})`;
-      statusPill.className = "pill online";
-    } else {
-      statusPill.textContent = "Ollama Offline";
-      statusPill.className = "pill offline";
-    }
+    statusPill.textContent = data.online
+      ? `Online · ${data.chat_model}`
+      : "Ollama offline on your PC";
+    statusPill.className = `status-text ${data.online ? "online" : "offline"}`;
   } catch {
-    statusPill.textContent = "Offline";
-    statusPill.className = "pill offline";
+    statusPill.textContent = "Cannot reach your PC";
+    statusPill.className = "status-text offline";
   }
 }
 
 async function loadHistory() {
   const res = await fetch("/api/history");
-  if (!res.ok) return;
+  chatColumn.innerHTML = "";
+  if (!res.ok) return showEmptyState();
   const data = await res.json();
-  chatLog.innerHTML = "";
-  for (const m of data.messages) {
-    appendMessage(m.role, m.content, m.model, m.image_url);
+  if (!data.messages.length) return showEmptyState();
+  for (const m of data.messages) appendMessage(m.role, m.content, m.model, m.image_url);
+  scrollToBottom(true);
+}
+
+function showEmptyState() {
+  if (document.getElementById("empty-state")) return;
+  const el = document.createElement("div");
+  el.id = "empty-state";
+  el.className = "empty-state";
+  el.innerHTML = `
+    <div class="avatar large">${LEAF_SVG}</div>
+    <h2>Hi Umer, I am Midori</h2>
+    <p>Ask me anything, or let me check your PC for you.</p>
+    <div class="suggestions">
+      <button class="chip" data-prompt="Check my PC and GPU stats">GPU &amp; PC stats</button>
+      <button class="chip" data-prompt="Take a screenshot of my PC">Screenshot my PC</button>
+      <button class="chip" data-prompt="List top running processes">Running apps</button>
+      <button class="chip" data-prompt="What can you do?">What can you do?</button>
+    </div>`;
+  chatColumn.appendChild(el);
+  for (const chip of el.querySelectorAll(".chip")) {
+    chip.addEventListener("click", () => sendPrompt(chip.dataset.prompt));
   }
 }
+
+function removeEmptyState() {
+  document.getElementById("empty-state")?.remove();
+}
+
+/* ---------- WebSocket ---------- */
 
 function connectWs() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(`${proto}//${location.host}/ws/chat`);
 
   ws.onmessage = (ev) => {
-    const data = JSON.parse(ev.data);
+    let data;
+    try { data = JSON.parse(ev.data); } catch { return; }
+
     if (data.type === "status") {
-      typingBar.textContent = data.text;
-      typingBar.classList.remove("hidden");
+      ensureLive();
+      addStep(data.text, data.stage);
+    } else if (data.type === "thinking_delta") {
+      ensureLive();
+      appendThinking(data.text);
+    } else if (data.type === "content_delta") {
+      ensureLive();
+      appendAnswerDelta(data.text);
     } else if (data.type === "message") {
-      typingBar.classList.add("hidden");
-      appendMessage(data.role, data.content, data.model, data.image_url);
+      finishLiveMessage(data);
     } else if (data.type === "approval_required") {
-      typingBar.classList.add("hidden");
+      endLive("Waiting for your approval");
       appendApprovalCard(data);
     } else if (data.type === "action_result") {
-      typingBar.classList.add("hidden");
+      endLive("Done");
       appendMessage("assistant", data.result, "system", null);
     } else if (data.type === "error") {
-      typingBar.classList.add("hidden");
-      appendMessage("assistant", `Error: ${data.text}`, "system", null);
+      endLive("Stopped");
+      appendMessage("assistant", data.text, "error", null);
     }
   };
 
   ws.onclose = () => {
-    setTimeout(connectWs, 2500);
+    if (loggingOut) return;
+    statusPill.textContent = "Reconnecting...";
+    statusPill.className = "status-text offline";
+    setTimeout(() => { connectWs(); refreshStatus(); }, 2500);
   };
 }
 
+/* ---------- Live thinking turn (like Muse) ---------- */
+
+function ensureLive() {
+  if (!live) startLiveTurn();
+  return live;
+}
+
+function startLiveTurn() {
+  removeEmptyState();
+  const root = document.createElement("div");
+  root.className = "turn assistant-turn";
+  root.innerHTML = `
+    <div class="avatar">${LEAF_SVG}</div>
+    <div class="turn-body">
+      <div class="turn-name">Midori</div>
+      <div class="thinking">
+        <button type="button" class="thinking-head" aria-expanded="true">
+          <span class="thinking-dot"></span>
+          <span class="thinking-label shimmer">Midori is thinking</span>
+          <span class="thinking-time">0.0s</span>
+          <span class="thinking-chevron">▾</span>
+        </button>
+        <div class="thinking-body">
+          <div class="steps"></div>
+          <div class="thinking-text hidden"></div>
+        </div>
+      </div>
+      <div class="answer hidden"></div>
+      <div class="turn-meta hidden"></div>
+    </div>`;
+  chatColumn.appendChild(root);
+
+  const head = root.querySelector(".thinking-head");
+  const body = root.querySelector(".thinking-body");
+  head.addEventListener("click", () => {
+    const open = body.classList.toggle("collapsed") === false;
+    head.setAttribute("aria-expanded", String(open));
+    head.querySelector(".thinking-chevron").textContent = open ? "▾" : "▸";
+  });
+
+  live = {
+    root,
+    head,
+    body,
+    label: root.querySelector(".thinking-label"),
+    time: root.querySelector(".thinking-time"),
+    steps: root.querySelector(".steps"),
+    thinkingText: root.querySelector(".thinking-text"),
+    answer: root.querySelector(".answer"),
+    meta: root.querySelector(".turn-meta"),
+    thinkRaw: "",
+    answerRaw: "",
+    started: performance.now(),
+    answerStarted: false,
+    timer: null,
+  };
+  live.timer = setInterval(() => {
+    if (live) live.time.textContent = `${((performance.now() - live.started) / 1000).toFixed(1)}s`;
+  }, 100);
+  scrollToBottom();
+  return live;
+}
+
+function addStep(text, stage) {
+  if (!live || !text) return;
+  for (const s of live.steps.querySelectorAll(".step.active")) {
+    s.classList.remove("active");
+    s.classList.add("done");
+    s.querySelector(".step-icon").textContent = "✓";
+  }
+  const step = document.createElement("div");
+  step.className = "step active";
+  const icon = stage === "tool" ? "⚙" : stage === "coder" ? "⌘" : "✦";
+  step.innerHTML = `<span class="step-icon">${icon}</span><span></span>`;
+  step.lastElementChild.textContent = text;
+  live.steps.appendChild(step);
+  if (!live.answerStarted) live.label.textContent = text;
+  scrollToBottom();
+}
+
+function appendThinking(text) {
+  if (!live || !text) return;
+  live.thinkRaw += text;
+  live.thinkingText.classList.remove("hidden");
+  live.thinkingText.textContent = live.thinkRaw;
+  live.thinkingText.scrollTop = live.thinkingText.scrollHeight;
+  scrollToBottom();
+}
+
+function appendAnswerDelta(text) {
+  if (!live || !text) return;
+  if (!live.answerStarted) {
+    live.answerStarted = true;
+    const secs = ((performance.now() - live.started) / 1000).toFixed(1);
+    live.label.textContent = live.thinkRaw ? `Thought for ${secs}s` : "Midori";
+    live.label.classList.remove("shimmer");
+    live.head.querySelector(".thinking-dot").classList.add("done");
+    live.body.classList.add("collapsed");
+    live.head.setAttribute("aria-expanded", "false");
+    live.head.querySelector(".thinking-chevron").textContent = "▸";
+    live.answer.classList.remove("hidden");
+  }
+  live.answerRaw += text;
+  live.answer.innerHTML = renderMarkdown(live.answerRaw) + `<span class="cursor"></span>`;
+  scrollToBottom();
+}
+
+function finishLiveMessage(data) {
+  if (!live) {
+    appendMessage(data.role, data.content, data.model, data.image_url);
+    return;
+  }
+  const turn = live;
+  const secs = ((performance.now() - turn.started) / 1000).toFixed(1);
+  clearInterval(turn.timer);
+  turn.time.textContent = `${secs}s`;
+  turn.label.textContent = turn.thinkRaw ? `Thought for ${secs}s` : "Midori";
+  turn.label.classList.remove("shimmer");
+  turn.head.querySelector(".thinking-dot").classList.add("done");
+  for (const s of turn.steps.querySelectorAll(".step.active")) {
+    s.classList.remove("active");
+    s.classList.add("done");
+    s.querySelector(".step-icon").textContent = "✓";
+  }
+  if (!turn.thinkRaw && !turn.steps.children.length) {
+    turn.root.querySelector(".thinking").remove();
+  } else {
+    turn.body.classList.add("collapsed");
+    turn.head.querySelector(".thinking-chevron").textContent = "▸";
+  }
+
+  turn.answer.classList.remove("hidden");
+  turn.answer.innerHTML = renderMarkdown(data.content || turn.answerRaw || "");
+  if (data.image_url) turn.answer.appendChild(makeImage(data.image_url));
+  addMeta(turn.meta, data.model, data.content || turn.answerRaw);
+  live = null;
+  scrollToBottom();
+}
+
+function endLive(label) {
+  if (!live) return;
+  clearInterval(live.timer);
+  live.label.textContent = label;
+  live.label.classList.remove("shimmer");
+  live.head.querySelector(".thinking-dot").classList.add("done");
+  if (!live.answerRaw) live.answer.remove();
+  live = null;
+}
+
+/* ---------- Messages ---------- */
+
 function appendMessage(role, content, model, imageUrl) {
-  const div = document.createElement("div");
-  div.className = `msg ${role}`;
-  div.textContent = content || "";
-
-  if (imageUrl) {
-    const img = document.createElement("img");
-    img.src = imageUrl;
-    img.alt = "PC Screenshot";
-    img.onclick = () => window.open(imageUrl, "_blank");
-    div.appendChild(img);
+  removeEmptyState();
+  if (role === "user") {
+    const div = document.createElement("div");
+    div.className = "turn user-turn";
+    const bubble = document.createElement("div");
+    bubble.className = "user-bubble";
+    bubble.textContent = content || "";
+    div.appendChild(bubble);
+    chatColumn.appendChild(div);
+  } else {
+    const root = document.createElement("div");
+    root.className = "turn assistant-turn";
+    root.innerHTML = `
+      <div class="avatar">${LEAF_SVG}</div>
+      <div class="turn-body">
+        <div class="turn-name">Midori</div>
+        <div class="answer"></div>
+        <div class="turn-meta hidden"></div>
+      </div>`;
+    const answer = root.querySelector(".answer");
+    answer.innerHTML = renderMarkdown(content || "");
+    if (imageUrl) answer.appendChild(makeImage(imageUrl));
+    addMeta(root.querySelector(".turn-meta"), model, content);
+    chatColumn.appendChild(root);
   }
+  scrollToBottom();
+}
 
+function makeImage(url) {
+  const img = document.createElement("img");
+  img.src = url;
+  img.alt = "PC Screenshot";
+  img.className = "msg-img";
+  img.onclick = () => window.open(url, "_blank");
+  return img;
+}
+
+function addMeta(meta, model, text) {
+  if (!model && !text) return;
+  meta.classList.remove("hidden");
+  meta.innerHTML = "";
   if (model) {
-    const meta = document.createElement("div");
-    meta.className = "msg-meta";
-    meta.textContent = model;
-    div.appendChild(meta);
+    const span = document.createElement("span");
+    span.textContent = model;
+    meta.appendChild(span);
   }
-
-  chatLog.appendChild(div);
-  chatLog.scrollTop = chatLog.scrollHeight;
+  if (text) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "copy-btn";
+    btn.textContent = "Copy";
+    btn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied";
+        setTimeout(() => (btn.textContent = "Copy"), 1500);
+      } catch { btn.textContent = "Copy failed"; }
+    };
+    meta.appendChild(btn);
+  }
 }
 
 function appendApprovalCard(data) {
+  removeEmptyState();
   const card = document.createElement("div");
   card.className = "approval-card";
+  card.innerHTML = `
+    <div class="approval-title">Approval needed</div>
+    <div class="approval-tool"></div>
+    <div class="approval-summary"></div>
+    <div class="approval-actions">
+      <button class="btn-approve">Approve</button>
+      <button class="btn-deny">Deny</button>
+    </div>`;
+  card.querySelector(".approval-tool").textContent = data.tool_name;
+  card.querySelector(".approval-summary").textContent = data.summary;
 
-  const title = document.createElement("div");
-  title.className = "approval-title";
-  title.textContent = `Approval Required (${data.tool_name})`;
-
-  const summary = document.createElement("div");
-  summary.className = "approval-summary";
-  summary.textContent = data.summary;
-
-  const actions = document.createElement("div");
-  actions.className = "approval-actions";
-
-  const approveBtn = document.createElement("button");
-  approveBtn.className = "btn-approve";
-  approveBtn.textContent = "Approve";
-
-  const denyBtn = document.createElement("button");
-  denyBtn.className = "btn-deny";
-  denyBtn.textContent = "Deny";
-
+  const approveBtn = card.querySelector(".btn-approve");
+  const denyBtn = card.querySelector(".btn-deny");
   const sendDecision = (approved) => {
     approveBtn.disabled = true;
     denyBtn.disabled = true;
+    card.classList.add(approved ? "approved" : "denied");
     ws.send(JSON.stringify({ type: "approval", action_id: data.action_id, approved }));
+    if (approved) {
+      startLiveTurn();
+      addStep("Running the approved action", "tool");
+    }
   };
-
   approveBtn.onclick = () => sendDecision(true);
   denyBtn.onclick = () => sendDecision(false);
+  chatColumn.appendChild(card);
+  scrollToBottom();
+}
 
-  actions.appendChild(approveBtn);
-  actions.appendChild(denyBtn);
-  card.appendChild(title);
-  card.appendChild(summary);
-  card.appendChild(actions);
+/* ---------- Safe mini-markdown ---------- */
 
-  chatLog.appendChild(card);
-  chatLog.scrollTop = chatLog.scrollHeight;
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function renderMarkdown(text) {
+  const parts = String(text).split(/```(\w*)\n?([\s\S]*?)(?:```|$)/g);
+  let html = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 0) html += renderInlineBlocks(parts[i]);
+    else if (i % 3 === 2) {
+      html += `<pre class="code-block"><code>${escapeHtml(parts[i].replace(/\n$/, ""))}</code></pre>`;
+    }
+  }
+  return html;
+}
+
+function renderInlineBlocks(text) {
+  return text.split(/\n{2,}/).map((block) => {
+    const lines = block.split("\n").filter((l) => l.trim() !== "");
+    if (!lines.length) return "";
+    if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
+      return "<ul>" + lines.map((l) => `<li>${inline(l.replace(/^\s*[-*]\s+/, ""))}</li>`).join("") + "</ul>";
+    }
+    if (lines.every((l) => /^\s*\d+[.)]\s+/.test(l))) {
+      return "<ol>" + lines.map((l) => `<li>${inline(l.replace(/^\s*\d+[.)]\s+/, ""))}</li>`).join("") + "</ol>";
+    }
+    const heading = block.match(/^#{1,3}\s+(.*)$/m);
+    if (heading && lines.length === 1) return `<h3>${inline(heading[1])}</h3>`;
+    return `<p>${lines.map(inline).join("<br>")}</p>`;
+  }).join("");
+}
+
+function inline(s) {
+  return escapeHtml(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|\W)\*([^*\n]+)\*/g, "$1<em>$2</em>");
+}
+
+/* ---------- Composer ---------- */
+
+function nearBottom() {
+  return chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 160;
+}
+function scrollToBottom(force = false) {
+  if (force || nearBottom()) chatLog.scrollTop = chatLog.scrollHeight;
 }
 
 function sendPrompt(text) {
   const trimmed = text.trim();
-  if (!trimmed || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!trimmed) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    appendMessage("assistant", "Still connecting to your PC. Try again in a second.", "system", null);
+    return;
+  }
   appendMessage("user", trimmed, null, null);
+  startLiveTurn();
+  addStep("Midori is thinking", "thinking");
   ws.send(JSON.stringify({ type: "chat", text: trimmed }));
+}
+
+function syncComposer() {
+  sendBtn.disabled = !msgInput.value.trim();
+  msgInput.style.height = "auto";
+  msgInput.style.height = Math.min(msgInput.scrollHeight, 140) + "px";
 }
 
 chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
   sendPrompt(msgInput.value);
   msgInput.value = "";
+  syncComposer();
 });
 
+msgInput.addEventListener("input", syncComposer);
 msgInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -198,8 +491,5 @@ msgInput.addEventListener("keydown", (e) => {
   }
 });
 
-for (const chip of document.querySelectorAll(".chip")) {
-  chip.addEventListener("click", () => sendPrompt(chip.dataset.prompt));
-}
-
+syncComposer();
 init();
