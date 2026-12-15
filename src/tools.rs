@@ -1118,7 +1118,7 @@ pub fn clean_target(raw: &str) -> Option<String> {
 
 fn curl_headers(url: &str) -> String {
     let out = hidden_command("curl")
-        .args(["-sI", "-m", "8", "-A", "Midori-Security/1.0", url])
+        .args(["-sIL", "--max-redirs", "5", "-m", "10", "-A", "Midori-Security/1.0", url])
         .output();
     match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
@@ -1129,7 +1129,9 @@ fn curl_headers(url: &str) -> String {
 fn curl_status(url: &str) -> String {
     let out = hidden_command("curl")
         .args([
-            "-s",
+            "-sL",
+            "--max-redirs",
+            "5",
             "-o",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
             "-w",
@@ -1238,8 +1240,14 @@ pub fn security_scan_native(host: &str) -> String {
         }
     ));
 
-    // HTTPS headers
-    let headers = curl_headers(&format!("https://{host}/"));
+    // HTTPS headers, final block after any redirects (apex to www etc.)
+    let raw_headers = curl_headers(&format!("https://{host}/"));
+    let headers = raw_headers
+        .split("\r\n\r\n")
+        .filter(|block| block.trim_start().to_lowercase().starts_with("http/"))
+        .last()
+        .unwrap_or("")
+        .to_string();
     let lower = headers.to_lowercase();
     if headers.is_empty() {
         findings.push((
